@@ -47,11 +47,11 @@ func sessionUserSID() (*windows.SID, error) {
 	if err != nil || user == "" {
 		return nil, err
 	}
-	domain, _ := query(wtsDomainName)
-	name := user
-	if domain != "" {
-		name = domain + `\` + user
+	domain, err := query(wtsDomainName)
+	if err != nil || domain == "" {
+		return nil, err
 	}
+	name := domain + `\` + user
 	sid, _, _, err := windows.LookupSID("", name)
 	return sid, err
 }

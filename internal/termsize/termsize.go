@@ -22,6 +22,9 @@ func (s Size) Fits(want Size) bool { return s.Cols >= want.Cols && s.Rows >= wan
 
 func (s Size) String() string { return fmt.Sprintf("%d×%d", s.Cols, s.Rows) }
 
+// Current returns the terminal's visible size when it can be queried.
+func Current(out *os.File) (Size, bool) { return ttySize(out) }
+
 // Method is the way the size of the window can be changed.
 type Method int
 

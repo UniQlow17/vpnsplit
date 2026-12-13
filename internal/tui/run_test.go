@@ -425,7 +425,7 @@ func TestStatusScreenShowsDifferencesFromTheStateBeforeTheStart(t *testing.T) {
 	}}
 	m := model{cfg: config.New(), diff: &b, width: 120, height: 40}
 	v := strings.Join(m.statusLines(), "\n")
-	for _, w := range []string{"Отличия от состояния до запуска", "Сейчас отличий: 1", "поставлено не vpnsplit", "WireGuard"} {
+	for _, w := range []string{"Изменения сети после запуска", "Всего изменений: 1", "Другие изменения: 1", "Программа их не трогает", "WireGuard"} {
 		if !strings.Contains(v, w) {
 			t.Errorf("no %q in\n%s", w, v)
 		}
@@ -435,7 +435,7 @@ func TestStatusScreenShowsDifferencesFromTheStateBeforeTheStart(t *testing.T) {
 		t.Errorf("%s", v)
 	}
 	m.diff = nil // no rights: the block is not shown at all
-	if v := strings.Join(m.statusLines(), "\n"); strings.Contains(v, "Отличия от состояния до запуска") {
+	if v := strings.Join(m.statusLines(), "\n"); strings.Contains(v, "Изменения сети после запуска") {
 		t.Errorf("%s", v)
 	}
 }

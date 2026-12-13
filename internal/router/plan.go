@@ -18,13 +18,15 @@ const ViaPin = "pin"
 // plan is what the routing should look like: the desired state that
 // reconcile brings the OS to.
 type plan struct {
-	routes []config.Route
-	rules  []config.Rule
-	dns    *dnsPlan // the corp zones, to the corp DNS
-	direct *dnsPlan // the zones that go direct, to the DNS of the provider (with the rest going home)
-	rest   *dnsPlan // everything else ("."), to the DNS of the home VPN
-	tun6   bool     // Windows: Teredo, 6to4 and ISATAP are turned off
-	warns  []string
+	routes            []config.Route
+	existingCorpHosts []config.Route // verified paths kept in the OS, never journaled
+	rules             []config.Rule
+	dns               *dnsPlan // the corp zones, to the corp DNS
+	direct            *dnsPlan // the zones that go direct, to the DNS of the provider (with the rest going home)
+	rest              *dnsPlan // everything else ("."), to the DNS of the home VPN
+	tun6              bool     // Windows: Teredo, 6to4 and ISATAP are turned off
+	proxy             *proxyPlan
+	warns             []string
 }
 
 // dnsPlan is the set of per-domain DNS entries for the corp zones.
@@ -283,7 +285,8 @@ func endpointCandidates(e Env, tbl *table, st *config.State) []netip.Addr {
 	seen := map[netip.Addr]bool{}
 	for _, r := range tbl.routes {
 		a := r.Dest.Addr()
-		if !r.Dest.Addr().Is4() || r.Dest.Bits() != 32 || !r.Gateway.IsValid() || r.Iface == "" || netif.Classify(r.Iface) != netif.KindPhysical ||
+		if !a.Is4() || r.Dest.Bits() != 32 || !r.Gateway.IsValid() || r.Iface == "" ||
+			r.Iface == e.Corp.Name || r.Iface == e.Home.Name || netif.Classify(r.Iface) != netif.KindPhysical ||
 			a == gw || isMine(r, mine) || seen[a] {
 			continue
 		}
@@ -521,12 +524,48 @@ func has(list []string, v string) bool {
 	return false
 }
 
+// survivingRoutes returns the Windows routes that will remain after we remove
+// obsolete journal entries. A host already routed through the corporate VPN
+// should retain the VPN client's next hop instead of getting a new on-link route.
+func (m *Manager) survivingRoutes(cfg *config.Config, e Env, tbl *table, st *config.State) *table {
+	if m.goos != "windows" || !e.HomeProxy || !e.CorpOK || cfg.CorpGateway != "" || tbl == nil || !tbl.known {
+		return nil
+	}
+	if st == nil || len(st.Routes) == 0 {
+		return tbl
+	}
+	journal := make(map[rkey]bool, len(st.Routes))
+	for _, r := range st.Routes {
+		journal[keyOf(r)] = true
+	}
+	var routes []OSRoute
+	for _, r := range tbl.routes {
+		if !journal[r.key()] {
+			routes = append(routes, r)
+		}
+	}
+	return &table{routes: routes}
+}
+
+func existingCorpHostRoute(r config.Route, current, surviving *table) bool {
+	if surviving == nil || r.Via != ViaCorp {
+		return false
+	}
+	p, err := netip.ParsePrefix(r.Dest)
+	return err == nil && p.Addr().Is4() && p.Bits() == 32 &&
+		proxyRouteOn(current, p, r.Iface) && (current == surviving || proxyRouteOn(surviving, p, r.Iface))
+}
+
 // buildPlan works out what routing should be for the connected VPNs and the
 // rules of cfg. Whatever needs the network (RIPE, DNS) happens here, before
 // anything in the OS is touched.
 func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *table, rs *ruleSet, w io.Writer) *plan {
 	p := &plan{}
-	seen := map[string]int{} // dest -> index in p.routes
+	if e.HomeProxy {
+		p.proxy = &proxyPlan{current: e.proxy, nets: make(map[string]bool), checkIPv6: e.proxyHasIPv6()}
+	}
+	surviving := m.survivingRoutes(cfg, e, tbl, st)
+	seen := map[string]string{} // dest -> winning role
 	add := func(r config.Route) {
 		r.Metric = ownMetric
 		if err := config.ValidateRoute(r); err != nil {
@@ -535,14 +574,26 @@ func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *ta
 		}
 		pf, _ := config.ParseCIDR(r.Dest)
 		r.Dest = pf.String() // canonical: a prefix is one entry however it is written
-		if i, ok := seen[r.Dest]; ok {
-			if p.routes[i].Via != r.Via {
-				fmt.Fprintf(w, "  = %-18s is both %s and %s: %s wins\n", r.Dest, p.routes[i].Via, r.Via, p.routes[i].Via)
+		if via, ok := seen[r.Dest]; ok {
+			if via != r.Via {
+				fmt.Fprintf(w, "  = %-18s is both %s and %s: %s wins\n", r.Dest, via, r.Via, via)
 			}
 			return
 		}
-		seen[r.Dest] = len(p.routes)
+		seen[r.Dest] = r.Via
+		if existingCorpHostRoute(r, tbl, surviving) {
+			p.existingCorpHosts = append(p.existingCorpHosts, r)
+			return
+		}
 		p.routes = append(p.routes, r)
+	}
+	addNetworks := func(networks []string, addRoute func(string)) {
+		for _, n := range expandNets(networks, w) {
+			addRoute(n)
+			if p.proxy != nil {
+				p.proxy.nets[n] = true
+			}
+		}
 	}
 	kinds := cfg.Kinds()
 	unused := 0 // rules of a kind that does not matter with this setting of the rest
@@ -579,12 +630,10 @@ func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *ta
 		if len(servers) > 0 {
 			fmt.Fprintf(w, "corp DNS: %s\n", strings.Join(servers, ", "))
 		}
-		for _, n := range expandNets(cfg.Networks, w) {
-			corp(n)
-		}
+		addNetworks(cfg.Networks, corp)
 		if len(cfg.Domains) > 0 {
 			fmt.Fprintln(w, "resolving corp domains...")
-			ips, dropped := m.resolveDomains(cfg.Domains, servers, nil, true, w)
+			ips, dropped := m.resolveProxyDomains(cfg.Domains, servers, nil, true, w, p.proxy, e.Corp.Name)
 			p.warns = append(p.warns, dropped...)
 			for _, ip := range ips {
 				corp(ip)
@@ -631,9 +680,7 @@ func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *ta
 		direct := func(dest string) {
 			directRoutes = append(directRoutes, config.Route{Dest: dest, Iface: e.GW.Iface, Gateway: e.GW.Router, Via: ViaDirect})
 		}
-		for _, n := range expandNets(cfg.DirectNetworks, w) {
-			direct(n)
-		}
+		addNetworks(cfg.DirectNetworks, direct)
 		if len(cfg.DirectDomains) > 0 {
 			av := newAvoid()
 			av.addAddrs("the corp DNS server", corpSrv...)
@@ -654,14 +701,14 @@ func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *ta
 				p.warns = append(p.warns, "no DNS server of the provider is usable: the domains that go direct are resolved by the system resolver")
 			}
 			fmt.Fprintln(w, "resolving direct domains...")
-			ips, dropped := m.resolveDomains(cfg.DirectDomains, servers, av.whyServer, false, w)
+			ips, dropped := m.resolveProxyDomains(cfg.DirectDomains, servers, av.whyServer, false, w, p.proxy, e.GW.Iface)
 			p.warns = append(p.warns, dropped...)
 			for _, ip := range ips {
 				direct(ip)
 			}
 			// with the rest going home the applications must ask the same server, or they
 			// get another address than the one the route was made for
-			if restHome && len(servers) > 0 {
+			if (restHome || e.HomeProxy) && len(servers) > 0 {
 				p.direct = cleanZones(e.GW.Iface, servers, cfg.DirectDomains, nil, journalResolvers(st))
 			}
 		}
@@ -830,10 +877,11 @@ func cleanZones(iface string, servers, zones, skip, journal []string) *dnsPlan {
 // that way.
 func (m *Manager) bootstrapPlan(cfg *config.Config, e Env, st *config.State, tbl *table, rs *ruleSet) *plan {
 	var routes []config.Route
+	surviving := m.survivingRoutes(cfg, e, tbl, st)
 	add := func(list []config.Route) {
 		for _, r := range list {
 			r.Metric = ownMetric
-			if config.ValidateRoute(r) == nil {
+			if config.ValidateRoute(r) == nil && !existingCorpHostRoute(r, tbl, surviving) {
 				routes = append(routes, r)
 			}
 		}

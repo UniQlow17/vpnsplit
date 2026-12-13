@@ -24,6 +24,9 @@ func TestRemoveRegularRefusesJunction(t *testing.T) {
 	if err := removeRegular(link, "state.json"); err == nil {
 		t.Error("a junction as the directory was accepted")
 	}
+	if err := checkProtectedDir(link); err == nil {
+		t.Error("a junction was accepted as a protected journal directory")
+	}
 	if _, err := os.Lstat(victim); err != nil {
 		t.Errorf("the file behind the junction was deleted: %v", err)
 	}

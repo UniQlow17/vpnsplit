@@ -116,45 +116,69 @@ func (m model) vpnName(ok bool, i netif.Info, sel string) string {
 	return sel + " не подключён"
 }
 
-// compactDiagram is the scheme in one or two lines: a dot and a name per node.
-func (m model) compactDiagram() []string {
+func (m model) homeProxyOnly() bool {
+	if m.env.HomeOK || m.env.HomeProxy {
+		return false
+	}
+	for _, d := range m.diags {
+		if d.Code == "PROXY_ON" {
+			// Keep the selected-adapter message when another HOME tunnel is available.
+			_, available := netif.ResolveIn(m.env.Ifs, netif.Auto, netif.KindVPN, m.env.Corp.Name)
+			return !available
+		}
+	}
+	return false
+}
+
+func (m model) homeName(sel string) string {
+	if m.env.HomeProxy {
+		return "системный прокси"
+	}
+	if m.homeProxyOnly() {
+		return "прокси, нужен TUN"
+	}
+	return m.vpnName(m.env.HomeOK, m.env.Home, sel)
+}
+
+type diagramNode struct {
+	tag, label, tail string
+	up, active       bool
+}
+
+func (m model) diagramNodes() []diagramNode {
 	e := m.env
+	applied := m.routes > 0
 	var corpSel, homeSel string
 	if m.cfg != nil {
 		corpSel, homeSel = m.cfg.Corp, m.cfg.Home
 	}
-	aw := m.contentW() - textIndent
-	node := func(tag string, up bool, label string, w int) string {
-		s := m.pulse(up) + " " + tag
-		if w > lipgloss.Width(tag)+3 {
-			s += " " + sGray.Render(fit(label, w-lipgloss.Width(tag)-3))
-		}
-		return s
-	}
-	nodes := []struct {
-		tag   string
-		up    bool
-		label string
-	}{
-		{"HOME", e.HomeOK, m.vpnName(e.HomeOK, e.Home, homeSel)},
-		{"CORP", e.CorpOK, m.vpnName(e.CorpOK, e.Corp, corpSel)},
+	nodes := []diagramNode{
+		{"HOME", m.homeName(homeSel), "интернет", e.HomeOK || e.HomeProxy, (e.HomeOK && applied) || e.ProxyApplied(m.st)},
+		{"CORP", m.vpnName(e.CorpOK, e.Corp, corpSel), "интранет", e.CorpOK, e.CorpOK && applied},
 	}
 	if m.showsDirect() {
 		gw := "нет Wi-Fi/Ethernet"
 		if e.GWOK {
 			gw = e.GW.Iface + " -> " + e.GW.Router
 		}
-		nodes = append(nodes, struct {
-			tag   string
-			up    bool
-			label string
-		}{"DIRECT", e.GWOK, gw})
+		nodes = append(nodes, diagramNode{"DIRECT", gw, "мимо VPN", e.GWOK, e.GWOK && applied})
 	}
+	return nodes
+}
+
+// compactDiagram is the scheme in one or two lines: a dot and a name per node.
+func (m model) compactDiagram() []string {
+	aw := m.contentW() - textIndent
+	nodes := m.diagramNodes()
 	// names while the whole scheme fits one line, then two lines, then dots only
 	for _, share := range []int{aw / len(nodes), aw / 2, 0} {
 		var parts []string
 		for _, n := range nodes {
-			parts = append(parts, node(n.tag, n.up, n.label, share-2))
+			part := m.pulse(n.up) + " " + n.tag
+			if width := share - 5 - len(n.tag); width > 0 {
+				part += " " + sGray.Render(fit(n.label, width))
+			}
+			parts = append(parts, part)
 		}
 		lines := wrapLines(joinFit(aw, "  ", parts...), aw)
 		if len(lines) <= 2 {
@@ -168,36 +192,21 @@ func (m model) compactDiagram() []string {
 }
 
 func (m model) diagram() string {
-	applied := m.routes > 0
-	e := m.env
-	name := m.vpnName
-	home := e.HomeOK && applied
-	corp := e.CorpOK && applied
-	var sel struct{ corp, home string }
-	if m.cfg != nil {
-		sel.corp, sel.home = m.cfg.Corp, m.cfg.Home
-	}
 	tier, lbl := diagramLayout(m.contentW() - textIndent)
 	// A row never wraps: every part has a fixed display width.
-	row := func(lead, tag string, on, up bool, label, tail string) string {
-		s := "  " + lead + " " + m.flow(tier.in, on) + " " + m.pulse(up) + " " +
-			padRight(tag+" "+sGray.Render(fit(label, lbl)), tagWidth+1+lbl)
+	lead := lipgloss.NewStyle().Bold(true).Render("ТЫ")
+	var rows []string
+	for _, n := range m.diagramNodes() {
+		tag := padRight(n.tag, tagWidth)
+		row := "  " + lead + " " + m.flow(tier.in, n.active) + " " + m.pulse(n.up) + " " +
+			padRight(tag+" "+sGray.Render(fit(n.label, lbl)), tagWidth+1+lbl)
 		if tier.tail {
-			s += " " + m.flow(tier.out, on) + " " + tail
+			row += " " + m.flow(tier.out, n.active) + " " + n.tail
 		}
-		return s
+		rows = append(rows, row)
+		lead = "  "
 	}
-	you := lipgloss.NewStyle().Bold(true).Render("ТЫ")
-	out := row(you, "HOME  ", home, e.HomeOK, name(e.HomeOK, e.Home, sel.home), "интернет") + "\n" +
-		row("  ", "CORP  ", corp, e.CorpOK, name(e.CorpOK, e.Corp, sel.corp), "интранет")
-	if m.showsDirect() {
-		gw := "нет Wi-Fi/Ethernet"
-		if e.GWOK {
-			gw = e.GW.Iface + " -> " + e.GW.Router
-		}
-		out += "\n" + row("  ", "DIRECT", e.GWOK && applied, e.GWOK, gw, "мимо VPN")
-	}
-	return out
+	return strings.Join(rows, "\n")
 }
 
 func (m model) row(i int, label string, extra ...string) string {

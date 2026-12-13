@@ -91,6 +91,9 @@ func (e stateEnv) read(migrate bool) (*State, []string, JournalStatus) {
 	dir, err := e.dir(false)
 	switch {
 	case err == nil:
+		if note := directoryRecoveryWarning(dir); note != "" {
+			warns = append(warns, note)
+		}
 		p := filepath.Join(dir, stateFile)
 		b, err := readRegular(p)
 		switch {
@@ -99,6 +102,11 @@ func (e stateEnv) read(migrate bool) (*State, []string, JournalStatus) {
 			if perr == nil {
 				s, canWrite = parsed, true
 				warns = append(warns, w...)
+				break
+			}
+			if !migrate || !e.elevated {
+				warns = append(warns, fmt.Sprintf("journal is broken (%v); left untouched: recovery requires the journal lock and administrator rights", perr))
+				status = JournalUnreadable
 				break
 			}
 			// a broken journal is set aside, not overwritten: it may be repaired by hand
@@ -118,7 +126,7 @@ func (e stateEnv) read(migrate bool) (*State, []string, JournalStatus) {
 			warns = append(warns, "journal cannot be read: "+err.Error())
 			status = JournalUnreadable
 		}
-		if e.elevated {
+		if e.elevated && migrate {
 			cleanTmp(dir, stateFile)
 		}
 	case errors.Is(err, fs.ErrNotExist):
@@ -204,6 +212,9 @@ func (e stateEnv) legacyPending() []LegacyInfo {
 		li := LegacyInfo{Path: p, Routes: len(old.Routes), Resolvers: len(old.Resolvers)}
 		if e.elevated {
 			li.Reason = "the transfer into the protected journal did not complete (see the warnings of the start)"
+			if _, err := e.dir(false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				li.Reason = "protected journal unavailable: " + err.Error()
+			}
 		} else {
 			li.Reason = "vpnsplit was not started with administrator rights, only they can move it"
 		}
@@ -245,6 +256,8 @@ func legacyNoteOf(l []LegacyInfo, ru bool) string {
 
 func legacyReasonRu(r string) string {
 	switch {
+	case strings.HasPrefix(r, "protected journal unavailable: "):
+		return "перенос заблокирован: " + strings.TrimPrefix(r, "protected journal unavailable: ")
 	case strings.HasPrefix(r, "vpnsplit was not started"):
 		return "vpnsplit запущен без прав администратора, перенести может только он"
 	case strings.HasPrefix(r, "the transfer"):
@@ -311,6 +324,10 @@ func (s *State) trustLegacy() (warnings []string) {
 		warnings = append(warnings, "old journal: IPv6 tunnel settings dropped: old versions had none")
 	}
 	s.Tun6 = nil
+	if s.ProxyBypass != nil {
+		warnings = append(warnings, "old journal: proxy bypass entry dropped: old versions had none")
+		s.ProxyBypass = nil
+	}
 	return warnings
 }
 

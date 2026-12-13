@@ -20,6 +20,10 @@ type Lock struct{ f *os.File }
 // administrator rights are needed). It fails with ErrLocked at once if
 // somebody else holds it.
 func LockState() (*Lock, error) {
+	return lockStateDir()
+}
+
+func lockStateDirDefault() (*Lock, error) {
 	dir, err := StateDir(true)
 	if err != nil {
 		return nil, fmt.Errorf("journal: %w", err)

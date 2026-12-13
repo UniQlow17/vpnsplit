@@ -3,6 +3,8 @@
 /vpnsplit.exe
 /dist/
 
+.*
+
 # go
 *.test
 *.out

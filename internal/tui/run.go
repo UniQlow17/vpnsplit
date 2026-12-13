@@ -18,6 +18,7 @@ import (
 	"github.com/UniQlow17/vpnsplit/internal/config"
 	"github.com/UniQlow17/vpnsplit/internal/lifecycle"
 	"github.com/UniQlow17/vpnsplit/internal/router"
+	"github.com/UniQlow17/vpnsplit/internal/termsize"
 )
 
 // killAfter is how long the menu gets to quit on a signal before it is torn
@@ -72,6 +73,10 @@ func Run(opts Options) (err error) {
 	sp.Style = lipgloss.NewStyle().Foreground(cCyan)
 	admin := router.IsPrivileged()
 	m := model{admin: admin, input: newInput(), spin: sp, streamPaste: streamPasteDefault, now: time.Now}
+	if runtime.GOOS == "windows" {
+		// Bubble Tea queries the initial size but does not watch for Windows resize events.
+		m.consoleSize = func() (termsize.Size, bool) { return termsize.Current(os.Stdout) }
+	}
 
 	// The window is enlarged to fit the menu and put back as it was when
 	// everything else is done: the defer is registered first, so it runs after
@@ -227,7 +232,7 @@ func startupNotes(info router.AcquireInfo, err error) (readOnly, note string) {
 		return readOnly, readOnly
 	}
 	var parts []string
-	if r := info.Recovered; r.Total()+r.Forgotten > 0 {
+	if r := info.Recovered; r.Total()+r.Forgotten > 0 || r.ProxyBypass {
 		parts = append(parts, "Убрано после прошлого запуска: "+r.Describe(true))
 	}
 	if len(info.Errors) > 0 {

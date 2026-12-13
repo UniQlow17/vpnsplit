@@ -426,7 +426,11 @@ func cmdStatus() error {
 		fmt.Printf("%s: %-14s -> %s\n", role, sel, got)
 	}
 	line("corp", cfg.Corp, e.CorpOK, e.Corp)
-	line("home", cfg.Home, e.HomeOK, e.Home)
+	if e.HomeProxy {
+		fmt.Println("home: auto -> Windows system proxy")
+	} else {
+		line("home", cfg.Home, e.HomeOK, e.Home)
+	}
 	if e.GWOK {
 		fmt.Printf("direct: %s via %s\n", e.GW.Iface, e.GW.Router)
 	} else {
@@ -453,6 +457,9 @@ func cmdStatus() error {
 		return nil
 	}
 	printOwner(os.Stdout, st)
+	if e.ProxyApplied(st) {
+		fmt.Println("Windows proxy bypass rules are applied")
+	}
 	printLastSession(os.Stdout)
 	fmt.Printf("routes owned by vpnsplit: %d\n", len(st.Routes))
 	for _, r := range st.Routes {

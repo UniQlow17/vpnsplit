@@ -12,8 +12,20 @@ import (
 
 func goos() string { return runtime.GOOS }
 
-// ttySize is not used on Windows: the console API is.
-func ttySize(*os.File) (Size, bool) { return Size{}, false }
+func ttySize(f *os.File) (Size, bool) {
+	if f == nil {
+		return Size{}, false
+	}
+	var info windows.ConsoleScreenBufferInfo
+	if err := windows.GetConsoleScreenBufferInfo(windows.Handle(f.Fd()), &info); err != nil {
+		return Size{}, false
+	}
+	size := Size{
+		Cols: int(info.Window.Right) - int(info.Window.Left) + 1,
+		Rows: int(info.Window.Bottom) - int(info.Window.Top) + 1,
+	}
+	return size, size.Cols > 0 && size.Rows > 0
+}
 
 var (
 	kernel32          = windows.NewLazySystemDLL("kernel32.dll")

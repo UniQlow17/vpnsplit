@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/UniQlow17/vpnsplit/internal/config"
+	"github.com/UniQlow17/vpnsplit/internal/netif"
 	"github.com/UniQlow17/vpnsplit/internal/sysexec"
 )
 
@@ -44,6 +45,9 @@ func ps(env map[string]string, script string) ([]byte, error) {
 func corpDNS(iface string) (servers, zones []string) {
 	if !config.ValidIface(iface) {
 		return nil, nil
+	}
+	if a, ok := netif.WindowsAdapterByName(iface); ok {
+		return a.CheckPointDNS()
 	}
 	out, err := ps(map[string]string{"IFACE": iface},
 		"$a=$env:VS_IFACE; "+

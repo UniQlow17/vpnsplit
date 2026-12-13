@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -10,7 +13,125 @@ import (
 	"github.com/UniQlow17/vpnsplit/internal/config"
 	"github.com/UniQlow17/vpnsplit/internal/netif"
 	"github.com/UniQlow17/vpnsplit/internal/router"
+	"github.com/UniQlow17/vpnsplit/internal/termsize"
 )
+
+func TestConsoleResizePublishesChangedDimensions(t *testing.T) {
+	m := testModel()
+	m.width, m.height = 100, 30
+	size := termsize.Size{Cols: 74, Rows: 19}
+	m.consoleSize = func() (termsize.Size, bool) { return size, true }
+	next, cmd := m.Update(tickMsg(time.Now()))
+	m = next.(model)
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) != 2 {
+		t.Fatal("resize must be delivered along with the next tick")
+	}
+	msg, ok := batch[1]().(tea.WindowSizeMsg)
+	if !ok || msg.Width != size.Cols || msg.Height != size.Rows {
+		t.Fatalf("resize message = %+v", msg)
+	}
+	next, _ = m.Update(msg)
+	m = next.(model)
+	_, cmd = m.Update(tickMsg(time.Now()))
+	if _, ok := cmd().(tickMsg); !ok {
+		t.Fatal("unchanged dimensions should only schedule the next tick")
+	}
+}
+
+func TestHomeProxyStatus(t *testing.T) {
+	m := testModel()
+	m.on = true
+	m.routes = 0
+	m.env.HomeOK = false
+	m.env.Ifs = nil
+	m.diags = []router.Diag{{Code: "PROXY_ON", Level: router.DiagWarn}}
+	for _, check := range []struct{ frame, want string }{
+		{m.diagram(), "прокси, нужен TUN"},
+		{strings.Join(m.compactDiagram(), "\n"), "прокси, нужен TUN"},
+		{strings.Join(m.statusRows(), "\n"), "ждёт TUN"},
+		{strings.Join(m.statusLines(), "\n"), "системный прокси включён"},
+	} {
+		if !strings.Contains(ansi.Strip(check.frame), check.want) {
+			t.Errorf("expected %q in %q", check.want, ansi.Strip(check.frame))
+		}
+	}
+	m.env.HomeOK = true
+	if strings.Contains(ansi.Strip(m.diagram()), "нужен TUN") {
+		t.Fatal("a connected HOME adapter must take precedence")
+	}
+	m.env.HomeOK, m.env.HomeProxy = false, true
+	scheme := ansi.Strip(m.diagram())
+	if !strings.Contains(scheme, "системный прокси") || strings.Contains(scheme, "нужен TUN") {
+		t.Fatalf("detected HOME proxy was not displayed: %q", scheme)
+	}
+}
+
+func isolateSelectorConfig(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, key := range []string{"APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE"} {
+		t.Setenv(key, dir)
+	}
+}
+
+func TestAutoSelectionPersistsAcrossRefreshAndRestart(t *testing.T) {
+	isolateSelectorConfig(t)
+	m := testModel()
+	m.sc = scPick
+	stale := *m.cfg
+	if err := config.Save(m.cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.choose(netif.Auto)
+	saved, err := config.Load()
+	if err != nil || saved.Corp != netif.Auto || saved.Home != "home0" {
+		t.Fatalf("first selection not persisted: %+v %v", saved, err)
+	}
+	// A status read from before the save arrives between the two choices.
+	updated, cmd := m.update(statusMsg{cfg: &stale})
+	m = updated.(model)
+	if cmd == nil || m.cfg.Corp != netif.Auto || m.pickStep != 1 {
+		t.Fatal("stale refresh replaced saved auto selection")
+	}
+	m.choose(netif.Auto)
+	saved, err = config.Load()
+	if err != nil || saved.Corp != netif.Auto || saved.Home != netif.Auto {
+		t.Fatalf("restart lost auto: %+v %v", saved, err)
+	}
+	// A later save of unrelated settings must retain the selectors.
+	saved.SplitDNS = !saved.SplitDNS
+	if err := config.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := config.Load()
+	if err != nil || reloaded.Corp != netif.Auto || reloaded.Home != netif.Auto {
+		t.Fatalf("unrelated save lost auto: %+v %v", reloaded, err)
+	}
+}
+
+func TestSelectionSaveFailureKeepsChoiceAndShowsError(t *testing.T) {
+	isolateSelectorConfig(t)
+	dir, err := config.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory at the destination makes atomic replacement fail.
+	if err := os.Mkdir(filepath.Join(dir, "config.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []int{0, 1} {
+		m := testModel()
+		m.sc, m.pickStep = scPick, step
+		m.choose(netif.Auto)
+		if m.cfg.Corp != "corp0" || m.cfg.Home != "home0" || m.pickStep != step || m.sc != scPick || m.configGeneration != 0 {
+			t.Fatal("failed save accepted selection")
+		}
+		if !strings.Contains(m.flash, "Ошибка сохранения") {
+			t.Fatalf("save error hidden: %q", m.flash)
+		}
+	}
+}
 
 func testModel() model {
 	return model{
@@ -159,5 +280,37 @@ func TestStatusListsEnvironmentFindings(t *testing.T) {
 	}
 	if rows := plain(m.statusRows()); !strings.Contains(rows, "окружение:") {
 		t.Errorf("not in the status line: %q", rows)
+	}
+}
+
+func TestHeaderExplainsConnectedButUnselectedVPN(t *testing.T) {
+	m := testModel()
+	m.width = 110
+	happ := netif.Info{Name: "happ-xray", Provider: "Happ", Kind: netif.KindVPN, Up: true, Addrs: []string{"172.19.0.1"}}
+	m.env = router.Env{Ifs: []netif.Info{happ}}
+	notes := m.vpnSelectionNotes()
+	if len(notes) != 1 || !strings.Contains(notes[0], "Happ (happ-xray)") || !strings.Contains(notes[0], "home0") {
+		t.Fatalf("missing selector mismatch explanation: %v", notes)
+	}
+	header := ansi.Strip(strings.Join(m.statusRows(), "\n"))
+	if !strings.Contains(header, "Happ") {
+		t.Fatalf("connected VPN absent from header: %s", header)
+	}
+	if m.env.HomeOK || m.cfg.Home != "home0" {
+		t.Fatal("rendering changed the routing selection")
+	}
+	m.cfg.Home = "auto"
+	if notes := m.vpnSelectionNotes(); len(notes) != 0 {
+		t.Fatalf("auto selector warned: %v", notes)
+	}
+	m.cfg.Home = "Happ"
+	m.env.Home, m.env.HomeOK = happ, true
+	if notes := m.vpnSelectionNotes(); len(notes) != 0 {
+		t.Fatalf("selected connected VPN warned: %v", notes)
+	}
+	m.env.HomeOK = false
+	m.env.Corp, m.env.CorpOK = happ, true
+	if notes := m.vpnSelectionNotes(); len(notes) != 0 {
+		t.Fatalf("corporate adapter offered as home: %v", notes)
 	}
 }

@@ -2,13 +2,13 @@ package tui
 
 import (
 	"fmt"
-	"github.com/UniQlow17/vpnsplit/internal/router"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/UniQlow17/vpnsplit/internal/config"
 	"github.com/UniQlow17/vpnsplit/internal/netif"
+	"github.com/UniQlow17/vpnsplit/internal/router"
 )
 
 // minListRows is how many rows of the main list are kept when the window is
@@ -76,10 +76,14 @@ func (m model) statusRows() []string {
 	aw := m.contentW() - textIndent
 	status := sGray.Render("маршрутов: ") + fmt.Sprint(m.routes)
 	switch {
-	case m.on && m.needApply && m.routes > 0:
+	case m.on && m.needApply && (m.routes > 0 || m.env.HomeProxy):
 		status = sGreen.Render("Разделение ВКЛ") + sGray.Render(" · ") + sYel.Render("VPN или правила изменились, применяется заново · ") + status
-	case m.on && m.routes > 0:
+	case m.on && (m.routes > 0 || m.env.ProxyApplied(m.st)):
 		status = sGreen.Render("Разделение ВКЛ") + sGray.Render(" · ") + sGreen.Render("активно · ") + status
+	case m.on && m.homeProxyOnly():
+		status = sGreen.Render("Разделение ВКЛ") + sGray.Render(" · ") + sYel.Render("ждёт TUN · ") + status
+	case m.on && m.env.HomeProxy:
+		status = sGreen.Render("Разделение ВКЛ") + sGray.Render(" · системный прокси · ") + status
 	case m.on:
 		status = sGreen.Render("Разделение ВКЛ") + sGray.Render(" · ") + sYel.Render("ждёт VPN · ") + status
 	case m.routes > 0:
@@ -106,7 +110,37 @@ func (m model) statusRows() []string {
 	for _, l := range wrapLines(joinFit(aw, "  ", parts...), aw) {
 		lines = append(lines, strings.Repeat(" ", textIndent)+l)
 	}
+	for _, note := range m.vpnSelectionNotes() {
+		for _, l := range wrapLines(sYel.Render(note), aw) {
+			lines = append(lines, strings.Repeat(" ", textIndent)+l)
+		}
+	}
 	return lines
+}
+
+// A connected adapter is not necessarily the one selected for routing.
+// Explain stale explicit selectors without silently redirecting traffic.
+func (m model) vpnSelectionNotes() []string {
+	if m.cfg == nil {
+		return nil
+	}
+	var notes []string
+	for _, role := range []struct {
+		name, selector, skip string
+		kind                 netif.Kind
+		connected            bool
+	}{
+		{"HOME", m.cfg.Home, m.env.Corp.Name, netif.KindVPN, m.env.HomeOK},
+		{"CORP", m.cfg.Corp, "", netif.KindCorp, m.env.CorpOK},
+	} {
+		if role.connected || netif.IsAuto(role.selector) {
+			continue
+		}
+		if candidate, ok := netif.ResolveIn(m.env.Ifs, "auto", role.kind, role.skip); ok {
+			notes = append(notes, fmt.Sprintf("%s: подключён %s, но выбран %s. Выберите VPN в «Дополнительно».", role.name, candidate.Label(), role.selector))
+		}
+	}
+	return notes
 }
 
 // headLines is the part above every screen: title, scheme and status.
@@ -328,15 +362,9 @@ func (m model) screenParts() screenParts {
 		p.hint, p.hintSt = "★ — подходит по типу · enter — выбрать · esc — назад", sDim
 	case scRules:
 		items := m.ruleItems()
-		add(m.row(0, sGreen.Render("+")+" Добавить через корп. VPN…"))
-		n := 1
-		if m.hasKind(config.DestDirect) {
-			add(m.row(n, sGreen.Render("+")+" Добавить напрямую, мимо VPN…"))
-			n++
-		}
-		if m.hasKind(config.DestHome) {
-			add(m.row(n, sGreen.Render("+")+" Добавить через домашний VPN…"))
-			n++
+		actions := m.ruleActions()
+		for i, act := range actions {
+			add(m.row(i, sGreen.Render("+")+" "+act.label))
 		}
 		add("")
 		if h := m.hiddenRules(); h > 0 {
@@ -345,10 +373,11 @@ func (m model) screenParts() screenParts {
 		if len(items) == 0 {
 			add(strings.Repeat(" ", rowIndent) + sGray.Render("правил пока нет"))
 		}
-		if m.cursor < m.ruleRows() {
+		selectedRule := m.cursor - len(actions)
+		if selectedRule < 0 {
 			p.focus = m.cursor
 		} else {
-			p.focus = len(p.list) + m.cursor - m.ruleRows()
+			p.focus = len(p.list) + selectedRule
 		}
 		vw := min(32, max(cw-rowPrefix-ruleExtra, 8))
 		for i, it := range items {
@@ -366,10 +395,10 @@ func (m model) screenParts() screenParts {
 			case config.DestHome:
 				where = sGreen.Render("дом.VPN ")
 			}
-			add(m.row(i+m.ruleRows(), padRight(fit(it.val, vw), vw), where+" "+sGray.Render(kind)))
+			add(m.row(i+len(actions), padRight(fit(it.val, vw), vw), where+" "+sGray.Render(kind)))
 		}
-		if m.delAsk && m.cursor >= m.ruleRows() && m.cursor-m.ruleRows() < len(items) {
-			p.keep = append([]string{""}, m.blockLines(sYel, "Удалить «"+items[m.cursor-m.ruleRows()].val+"»? y / enter — да, другая клавиша — нет")...)
+		if m.delAsk && selectedRule >= 0 && selectedRule < len(items) {
+			p.keep = append([]string{""}, m.blockLines(sYel, "Удалить «"+items[selectedRule].val+"»? y / enter — да, другая клавиша — нет")...)
 		}
 		p.tail = append([]string{""}, splitLines(panel([]tip{rulesTip}, 0, tw))...)
 		p.hint, p.hintSt = "enter — выбрать · d — удалить · esc — назад", sDim

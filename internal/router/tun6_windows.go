@@ -4,14 +4,10 @@ package router
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"syscall"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
 
 	"github.com/UniQlow17/vpnsplit/internal/config"
+	"github.com/UniQlow17/vpnsplit/internal/netif"
 )
 
 // Tunnels6 reads the settings of Teredo, 6to4 and ISATAP. A setting that cannot
@@ -82,34 +78,6 @@ var _ tunnels6 = osBackend{}
 // physicalDNS reads the IPv4 DNS servers of an adapter from the OS (the
 // addresses DHCP of the provider handed out, or the user set).
 func physicalDNS(iface string) []string {
-	size := uint32(15000)
-	for range 3 {
-		buf := make([]byte, size)
-		aa := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buf[0]))
-		err := windows.GetAdaptersAddresses(windows.AF_INET,
-			windows.GAA_FLAG_SKIP_ANYCAST|windows.GAA_FLAG_SKIP_MULTICAST|windows.GAA_FLAG_SKIP_UNICAST,
-			0, aa, &size)
-		if err != nil {
-			if errors.Is(err, windows.ERROR_BUFFER_OVERFLOW) {
-				continue
-			}
-			return nil
-		}
-		var out []string
-		for a := aa; a != nil; a = a.Next {
-			if windows.UTF16PtrToString(a.FriendlyName) != iface {
-				continue
-			}
-			for d := a.FirstDnsServerAddress; d != nil; d = d.Next {
-				sa := d.Address.Sockaddr
-				if sa == nil || sa.Addr.Family != windows.AF_INET {
-					continue
-				}
-				p := (*syscall.RawSockaddrInet4)(unsafe.Pointer(sa))
-				out = append(out, fmt.Sprintf("%d.%d.%d.%d", p.Addr[0], p.Addr[1], p.Addr[2], p.Addr[3]))
-			}
-		}
-		return out
-	}
-	return nil
+	a, _ := netif.WindowsAdapterByName(iface)
+	return a.DNSServers
 }

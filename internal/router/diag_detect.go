@@ -62,8 +62,17 @@ func subj(s string) string { return printable(strings.TrimSpace(s)) }
 // --- 1. the proxy mode ---
 
 func diagProxy(in diagIn) []Diag {
+	if in.env.HomeProxy {
+		return []Diag{{
+			Code: "PROXY_HOME", Level: DiagInfo,
+			TextEN:   "HOME uses the local Windows system proxy for applications that honor it",
+			TextRU:   "HOME использует локальный системный прокси Windows для приложений, которые учитывают его настройки",
+			AdviceEN: "CORP and DIRECT bypass rules use hostnames and literal IP addresses; applications that ignore the system proxy follow the OS routes",
+			AdviceRU: "исключения CORP и DIRECT действуют по именам и IP в адресе запроса. Остальные приложения следуют маршрутам ОС",
+		}}
+	}
 	p := in.cl.Proxy
-	if !in.env.Any() || !p.On() {
+	if !p.On() {
 		return nil
 	}
 	what, whatRU := "", ""
@@ -79,8 +88,8 @@ func diagProxy(in diagIn) []Diag {
 		Code: "PROXY_ON", Level: DiagWarn,
 		TextEN:   fmt.Sprintf("a system proxy is on (%s, read from %s): programs that use it send their traffic to the proxy, whatever the routes say", what, p.Source),
 		TextRU:   fmt.Sprintf("включён системный прокси (%s, прочитано из %s): программы, которые им пользуются, шлют трафик в прокси независимо от маршрутов", whatRU, p.Source),
-		AdviceEN: "turn off the \"system proxy\" / Proxy mode in the VPN client and use its TUN mode; vpnsplit does not change the proxy settings",
-		AdviceRU: "выключите «системный прокси» / режим «Прокси» в клиенте и используйте его режим TUN; vpnsplit настройки прокси не меняет",
+		AdviceEN: "if a VPN client enabled the system proxy, switch that client from Proxy mode to TUN mode",
+		AdviceRU: "если системный прокси включил VPN-клиент, переключите его с режима «Прокси» на TUN",
 	}}
 }
 

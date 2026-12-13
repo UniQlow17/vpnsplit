@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/UniQlow17/vpnsplit/internal/config"
+	"github.com/UniQlow17/vpnsplit/internal/netif"
 )
 
 // PrivHint tells the user how to get the rights Apply and Reset need.
@@ -224,29 +224,17 @@ func listRoutes() ([]OSRoute, error) {
 // adapterMetrics is the IPv4 metric of each adapter by index (the OS adds it
 // to the metric of a route); nil if it cannot be read.
 func adapterMetrics() map[int]int {
-	size := uint32(15000)
-	var buf []byte
-	for range 3 {
-		buf = make([]byte, size)
-		aa := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buf[0]))
-		err := windows.GetAdaptersAddresses(windows.AF_INET,
-			windows.GAA_FLAG_SKIP_ANYCAST|windows.GAA_FLAG_SKIP_MULTICAST|windows.GAA_FLAG_SKIP_DNS_SERVER|windows.GAA_FLAG_SKIP_UNICAST,
-			0, aa, &size)
-		if err == nil {
-			res := map[int]int{}
-			for a := aa; a != nil; a = a.Next {
-				if a.IfIndex == 0 { // an adapter with no IPv4 has no index here
-					continue
-				}
-				res[int(a.IfIndex)] = int(a.Ipv4Metric)
-			}
-			return res
-		}
-		if !errors.Is(err, windows.ERROR_BUFFER_OVERFLOW) {
-			return nil
+	adapters, err := netif.WindowsAdapters()
+	if err != nil {
+		return nil
+	}
+	res := make(map[int]int, len(adapters))
+	for _, a := range adapters {
+		if a.Index != 0 {
+			res[a.Index] = a.IPv4Metric
 		}
 	}
-	return nil
+	return res
 }
 
 // physicalGateway is the default route of a non-VPN adapter with the lowest

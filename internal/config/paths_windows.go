@@ -40,25 +40,32 @@ func secureStateDir(create bool) (string, error) {
 }
 
 // createProtectedDir creates the directory with the protected DACL already in
-// place, so there is no window in which it is open. Administrators are made
-// the owner when the token allows it.
+// place, so there is no window in which it is open. Never fall back to the
+// token's default owner: an elevated token can still default to a user SID.
 func createProtectedDir(path string) error {
+	return createProtectedDirWith(path, windows.CreateDirectory)
+}
+
+func createProtectedDirWith(path string, create func(*uint16, *windows.SecurityAttributes) error) error {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
 	}
 	var last error
-	for _, sddl := range []string{"O:BA" + protectedSDDL, protectedSDDL} {
+	for _, sddl := range []string{"O:BA" + protectedSDDL, "O:SY" + protectedSDDL} {
 		sd, err := windows.SecurityDescriptorFromString(sddl)
 		if err != nil {
 			return err
 		}
 		sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-		if last = windows.CreateDirectory(p, &sa); last == nil || errors.Is(last, windows.ERROR_ALREADY_EXISTS) {
+		if last = create(p, &sa); last == nil {
+			return checkProtectedDir(path)
+		} else if errors.Is(last, windows.ERROR_ALREADY_EXISTS) {
+			// The caller must validate the existing directory, never repair it here.
 			return last
 		}
 	}
-	return last
+	return fmt.Errorf("не удалось создать защищённый каталог %s с владельцем Administrators или SYSTEM; запустите vpnsplit с повышенными правами администратора: %w", path, last)
 }
 
 func trustedSIDs() ([]*windows.SID, error) {
@@ -91,11 +98,35 @@ func checkProtectedDir(path string) error {
 	if err := checkDir(path); err != nil {
 		return err
 	}
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	// Pin the object during inspection and inspect its descriptor, not a
+	// second lookup by name. OPEN_REPARSE_POINT refuses to follow a swapped link.
+	h, err := windows.CreateFile(p, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return fmt.Errorf("открыть каталог журнала %s: %w", path, err)
+	}
+	defer windows.CloseHandle(h)
+	return checkProtectedDirHandle(h, path)
+}
+
+func checkProtectedDirHandle(h windows.Handle, path string) error {
 	trusted, err := trustedSIDs()
 	if err != nil {
 		return err
 	}
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return fmt.Errorf("%s: каталог журнала является reparse point или не является каталогом", path)
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("read permissions of %s: %w", path, err)
@@ -106,11 +137,11 @@ func checkProtectedDir(path string) error {
 		if owner != nil {
 			who = owner.String()
 		}
-		return fmt.Errorf("%s is owned by %s, not by SYSTEM or Administrators: refusing to use it (delete it as Administrator if it is yours)", path, who)
+		return fmt.Errorf("каталог журнала %s принадлежит %s, требуется SYSTEM или Administrators; для автоматического восстановления запустите vpnsplit с повышенными правами администратора", path, who)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil || dacl == nil {
-		return fmt.Errorf("%s has no restrictive access list, refusing to use it", path)
+		return fmt.Errorf("%s: отсутствует ограничивающая DACL; для автоматического восстановления запустите vpnsplit с повышенными правами администратора", path)
 	}
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
@@ -122,7 +153,7 @@ func checkProtectedDir(path string) error {
 			continue
 		case windows.ACCESS_ALLOWED_ACE_TYPE:
 			if !inSIDs((*windows.SID)(unsafe.Pointer(&ace.SidStart)), trusted) {
-				return fmt.Errorf("%s grants access to someone besides SYSTEM and Administrators, refusing to use it", path)
+				return fmt.Errorf("%s: DACL разрешает доступ помимо SYSTEM и Administrators; для автоматического восстановления запустите vpnsplit с повышенными правами администратора", path)
 			}
 		default:
 			return fmt.Errorf("%s has an unexpected access entry type %d, refusing to use it", path, ace.Header.AceType)

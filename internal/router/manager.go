@@ -189,6 +189,7 @@ type Report struct {
 	Routes, Resolvers int
 	Rules             int
 	Tun6              bool      // the settings of the automatic IPv6 tunnels (Windows) were put back
+	ProxyBypass       bool      // Windows proxy bypass settings were restored
 	Forgotten         int       // journal routes (and DNS entries of systemd-resolved) dropped without removal: gone with a reboot
 	Left              []string  // journal routes and DNS entries found in the table but not removed because they are not ours (or may not be); dropped from the journal
 	FullTunnel        bool      // 0.0.0.0/1 and 128.0.0.0/1 of the home VPN were removed
@@ -200,7 +201,7 @@ func (r Report) Total() int { return r.Routes + r.Resolvers + r.Rules }
 
 // Describe tells what was removed, in English or Russian.
 func (r Report) Describe(ru bool) string {
-	if r.Total() == 0 && !r.Tun6 && r.Forgotten == 0 && len(r.Left) == 0 {
+	if r.Total() == 0 && !r.Tun6 && !r.ProxyBypass && r.Forgotten == 0 && len(r.Left) == 0 {
 		if ru {
 			return "ничего снимать не пришлось"
 		}
@@ -214,6 +215,9 @@ func (r Report) Describe(ru bool) string {
 		}
 		if r.Tun6 {
 			s += "; IPv6-туннели Windows (Teredo, 6to4, ISATAP) возвращены"
+		}
+		if r.ProxyBypass {
+			s += ". Список исключений системного прокси восстановлен"
 		}
 		if r.FullTunnel {
 			s += "; полный туннель 0/1+128/1 снят"
@@ -232,6 +236,9 @@ func (r Report) Describe(ru bool) string {
 	}
 	if r.Tun6 {
 		s += "; Windows IPv6 tunnels (Teredo, 6to4, ISATAP) put back"
+	}
+	if r.ProxyBypass {
+		s += ". Windows proxy bypass list restored"
 	}
 	if r.FullTunnel {
 		s += "; full tunnel 0/1+128/1 removed"
@@ -271,6 +278,7 @@ func (r *Report) add(o Report) {
 	r.Resolvers += o.Resolvers
 	r.Rules += o.Rules
 	r.Tun6 = r.Tun6 || o.Tun6
+	r.ProxyBypass = r.ProxyBypass || o.ProxyBypass
 	r.Forgotten += o.Forgotten
 	r.Left = append(r.Left, o.Left...)
 	r.FullTunnel = r.FullTunnel || o.FullTunnel
@@ -509,19 +517,20 @@ func (m *Manager) recover(ctx context.Context, st *config.State, self config.Own
 	rebooted := o != nil && !m.force && !m.procs.SameBoot(o.Boot, self.Boot)
 	switch {
 	case rebooted:
-		dns := &config.State{Resolvers: st.Resolvers, Tun6: st.Tun6} // survive a reboot, unless the OS keeps them in memory
+		survived := &config.State{Resolvers: st.Resolvers, Tun6: st.Tun6, ProxyBypass: st.ProxyBypass}
 		if loses, ok := m.b.(interface{ resolversLostOnReboot() bool }); ok && loses.resolversLostOnReboot() {
 			// what is there under the same name now was set by somebody else
-			dns.Resolvers = nil
+			survived.Resolvers = nil
 			rep.Forgotten += len(st.Resolvers)
 			fmt.Fprintln(w, "the computer was restarted since the routes were applied: forgetting routes and DNS entries (the DNS settings of the links do not survive a restart)")
 		} else {
 			fmt.Fprintln(w, "the computer was restarted since the routes were applied: removing DNS entries, forgetting routes")
 		}
-		r, keep, errs := m.removeEntries(ctx, dns, nil)
+		r, keep, errs := m.removeEntries(ctx, survived, nil)
 		rep.add(r)
 		rep.Forgotten += len(st.Routes) + len(st.Rules)
 		st.Resolvers, st.Routes, st.Rules, st.Sig, st.DNSSig, st.Tun6 = keep.Resolvers, nil, nil, "", "", keep.Tun6
+		st.ProxyBypass = keep.ProxyBypass
 		if err := m.saveBare(st); err != nil {
 			errs = append(errs, fmt.Errorf("journal not updated: %w", err))
 		}
@@ -543,8 +552,8 @@ func (m *Manager) recover(ctx context.Context, st *config.State, self config.Own
 	return rep, nil
 }
 
-// removeEntries removes the DNS entries of st, then its policy rules and routes, up to four
-// calls at a time, and returns what stays in the journal: the entries that
+// removeEntries restores the proxy bypass list, then removes DNS entries,
+// policy rules and routes, up to four calls at a time. It returns what stays in the journal: the entries that
 // could not be removed or were not reached before ctx ended. Nothing is
 // written. progress, if set, is told after every entry how many are done.
 func (m *Manager) removeEntries(ctx context.Context, st *config.State, progress func(done, total int)) (Report, *config.State, []error) {
@@ -560,6 +569,13 @@ func (m *Manager) removeEntries(ctx context.Context, st *config.State, progress 
 		done  int
 		total = len(st.Resolvers) + len(st.Rules) + len(st.Routes)
 	)
+	tunWanted := !st.Tun6.Empty()
+	if tunWanted {
+		total++
+	}
+	if st.ProxyBypass != nil {
+		total++
+	}
 	step := func() {
 		if progress == nil {
 			return
@@ -571,12 +587,27 @@ func (m *Manager) removeEntries(ctx context.Context, st *config.State, progress 
 	}
 	dctx, dcancel := dnsContext(ctx)
 	defer dcancel()
+	if p := st.ProxyBypass; p != nil {
+		err := m.restoreProxyBypass(dctx, *p)
+		switch {
+		case errors.Is(err, errNotOurs):
+			rep.Left = append(rep.Left, "Windows proxy bypass list changed outside vpnsplit")
+		case err != nil:
+			errs = append(errs, entryErr("Windows proxy bypass list", err))
+			step()
+			// Keeping an exception without its supporting routes could send
+			// corporate traffic through the physical default gateway.
+			pending := *st
+			return rep, &pending, errs
+		default:
+			rep.ProxyBypass = true
+		}
+		step()
+	}
 	// the automatic IPv6 tunnels (Windows) are put back alongside the DNS entries,
 	// under the same share of the time
 	tunDone := make(chan error, 1)
-	tunWanted := !st.Tun6.Empty()
 	if tunWanted {
-		total++
 		go func() { tunDone <- m.restoreTun6(dctx, *st.Tun6) }()
 	}
 	var dnsErrs []error

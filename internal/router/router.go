@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/UniQlow17/vpnsplit/internal/clientcfg"
 	"github.com/UniQlow17/vpnsplit/internal/config"
 	"github.com/UniQlow17/vpnsplit/internal/netif"
 	"github.com/UniQlow17/vpnsplit/internal/ripe"
@@ -77,6 +78,8 @@ type Gateway struct{ Iface, Router string }
 type Env struct {
 	Corp, Home     netif.Info
 	CorpOK, HomeOK bool
+	HomeProxy      bool // a supported local Windows proxy is configured in HOME auto mode
+	proxy          clientcfg.ManualProxy
 	GW             Gateway
 	GWOK           bool
 	GWv6           bool           // the physical adapter has a global IPv6 address
@@ -86,7 +89,7 @@ type Env struct {
 }
 
 // Any reports whether at least one VPN is connected.
-func (e Env) Any() bool { return e.CorpOK || e.HomeOK }
+func (e Env) Any() bool { return e.CorpOK || e.HomeOK || e.HomeProxy }
 
 // Detect finds the configured VPN adapters and the physical gateway.
 func Detect(cfg *config.Config) Env {
@@ -96,6 +99,11 @@ func Detect(cfg *config.Config) Env {
 	if err == nil {
 		e.Corp, e.CorpOK = netif.ResolveIn(ifs, cfg.Corp, netif.KindCorp, "")
 		e.Home, e.HomeOK = netif.ResolveIn(ifs, cfg.Home, netif.KindVPN, e.Corp.Name)
+		if !e.HomeOK && netif.IsAuto(cfg.Home) && cfg.Rest == config.RestHome {
+			if proxy, err := clientcfg.ReadManualProxy(); err == nil && proxy.Eligible {
+				e.HomeProxy, e.proxy = true, proxy
+			}
+		}
 	}
 	e.GW, e.GWOK = physicalGateway()
 	if e.GWOK {
@@ -117,8 +125,15 @@ func Sig(cfg *config.Config, e Env) string {
 	b, _ := json.Marshal(cfg)
 	h := fnv.New32a()
 	h.Write(b)
-	return fmt.Sprintf("corp=%s home=%s gw=%s/%s cfg=%x",
+	sig := fmt.Sprintf("corp=%s home=%s gw=%s/%s cfg=%x",
 		ident(e.CorpOK, e.Corp), ident(e.HomeOK, e.Home), e.GW.Iface, e.GW.Router, h.Sum32())
+	if e.HomeProxy {
+		sig += " proxy=" + e.proxy.ServerID
+		if e.proxyHasIPv6() {
+			sig += " ipv6"
+		}
+	}
+	return sig
 }
 
 // Sync decides what keeps routes in line with what is connected: apply when
@@ -127,7 +142,7 @@ func Sync(cfg *config.Config, e Env, st *config.State) (apply, reset bool) {
 	if !e.Any() {
 		return false, !st.Empty()
 	}
-	return Sig(cfg, e) != st.Sig, false
+	return Sig(cfg, e) != st.Sig || (e.HomeProxy && st.ProxyBypass != nil && !e.ProxyApplied(st)), false
 }
 
 // Apply brings the routing in line with cfg and what is connected: corp
@@ -161,7 +176,11 @@ func (m *Manager) applyEnv(cfg *config.Config, e Env, w io.Writer) error {
 		}
 	}
 	show("corp VPN", cfg.Corp, e.CorpOK, e.Corp)
-	show("home VPN", cfg.Home, e.HomeOK, e.Home)
+	if e.HomeProxy {
+		fmt.Fprintln(w, "home VPN: Windows system proxy (proxy-aware apps only)")
+	} else {
+		show("home VPN", cfg.Home, e.HomeOK, e.Home)
+	}
 	if e.GWOK {
 		fmt.Fprintf(w, "direct:   %s via %s\n", e.GW.Iface, e.GW.Router)
 	} else if len(cfg.DirectNetworks)+len(cfg.DirectDomains) > 0 {
@@ -170,6 +189,24 @@ func (m *Manager) applyEnv(cfg *config.Config, e Env, w io.Writer) error {
 	st, _, status := m.store.Load()
 	if err := statusErr(status); err != nil {
 		return err
+	}
+	proxyAllowed := e.HomeProxy
+	if st.ProxyBypass != nil {
+		bypassReverted := st.Sig != pendingSig && e.HomeProxy &&
+			e.proxy.SID == st.ProxyBypass.SID && e.proxy.Bypass == st.ProxyBypass.Before
+		if err := m.restoreProxyBypass(m.ctx, *st.ProxyBypass); errors.Is(err, errNotOurs) || (err == nil && bypassReverted) {
+			fmt.Fprintln(w, "  ! proxy bypass changed externally, leaving the user's settings in place")
+			proxyAllowed = false
+		} else if err != nil {
+			return fmt.Errorf("restore proxy bypass before updating routes: %w", err)
+		} else if e.HomeProxy {
+			e.proxy.Bypass = st.ProxyBypass.Before
+		}
+		st.ProxyBypass = nil
+		st.Sig = pendingSig
+		if err := m.save(st); err != nil {
+			return fmt.Errorf("record restored proxy bypass: %w", err)
+		}
 	}
 	if m.clientScan != nil {
 		// the last read of the client files, no waiting for a new one; only the
@@ -192,6 +229,9 @@ func (m *Manager) applyEnv(cfg *config.Config, e Env, w io.Writer) error {
 		tbl, rs = m.readTables()
 	}
 	p := m.buildPlan(cfg, e, st, tbl, rs, w)
+	if !proxyAllowed {
+		p.proxy = nil
+	}
 	m.notePlanned(p.routes)
 	for _, s := range p.warns {
 		fmt.Fprintf(w, "  ! %s\n", s)
@@ -333,6 +373,17 @@ func parseDefaultGW(out string) (Gateway, bool) {
 // lookupIPv4 asks dns (one address, port 53; "" is the system resolver) for the
 // IPv4 addresses of a name.
 func lookupIPv4(ctx context.Context, dns, domain string) ([]netip.Addr, error) {
+	ips, err := lookupIPFamily(ctx, dns, domain, "ip4")
+	if err != nil {
+		return nil, err
+	}
+	for i := range ips {
+		ips[i] = ips[i].Unmap()
+	}
+	return ips, nil
+}
+
+func lookupIPFamily(ctx context.Context, dns, domain, family string) ([]netip.Addr, error) {
 	res := net.DefaultResolver
 	if dns != "" {
 		res = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -342,17 +393,7 @@ func lookupIPv4(ctx context.Context, dns, domain string) ([]netip.Addr, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	ips, err := res.LookupIP(ctx, "ip4", domain)
-	if err != nil {
-		return nil, err
-	}
-	var out []netip.Addr
-	for _, ip := range ips {
-		if a, ok := netip.AddrFromSlice(ip.To4()); ok {
-			out = append(out, a)
-		}
-	}
-	return out, nil
+	return res.LookupNetIP(ctx, family, domain)
 }
 
 // resolveDomains turns names into /32 networks. Each name is asked of the
@@ -369,6 +410,10 @@ func lookupIPv4(ctx context.Context, dns, domain string) ([]netip.Addr, error) {
 // through the home VPN, where a missing route is a leak or a lost resource) the
 // route is made anyway and a warning is added to dropped.
 func (m *Manager) resolveDomains(domains, servers []string, skip func(netip.Addr) string, warnOnly bool, w io.Writer) (cidrs, dropped []string) {
+	return m.resolveProxyDomains(domains, servers, skip, warnOnly, w, nil, "")
+}
+
+func (m *Manager) resolveProxyDomains(domains, servers []string, skip func(netip.Addr) string, warnOnly bool, w io.Writer, proxy *proxyPlan, iface string) (cidrs, dropped []string) {
 	lookup := m.lookup
 	if lookup == nil {
 		lookup = lookupIPv4
@@ -380,23 +425,27 @@ func (m *Manager) resolveDomains(domains, servers []string, skip func(netip.Addr
 	for _, d := range domains {
 		var ips []netip.Addr
 		var err error
-		system := false
+		selectedDNS := ""
 		for _, s := range servers {
-			system = s == ""
 			if ips, err = lookup(m.ctx, s, d); err == nil {
+				selectedDNS = s
 				break
 			}
 		}
 		if err != nil {
 			fmt.Fprintf(w, "  ! cannot resolve %s: %v\n", d, err)
+			if proxy != nil {
+				proxy.skipped++
+			}
 			continue
 		}
+		routed := 0
 		for _, ip := range ips {
 			if fakeIPNet.Contains(ip.Unmap()) {
 				fake = append(fake, d+"="+ip.String()+" ["+fakeIPNet.String()+"]")
 				continue
 			}
-			if x := extraRangeOf(ip); x != "" && system {
+			if x := extraRangeOf(ip); x != "" && selectedDNS == "" {
 				if !warnOnly {
 					fake = append(fake, d+"="+ip.String()+" ["+x+"]")
 					continue
@@ -414,6 +463,16 @@ func (m *Manager) resolveDomains(domains, servers []string, skip func(netip.Addr
 				}
 			}
 			cidrs = config.AddUnique(cidrs, ip.String()+"/32")
+			routed++
+		}
+		if proxy != nil {
+			if routed != 0 && routed == len(ips) && config.ValidZone(d) &&
+				(!proxy.checkIPv6 || noIPv6Answer(m.ctx, selectedDNS, d)) {
+				proxy.domains = append(proxy.domains, proxyDomain{name: d, iface: iface, addrs: ips})
+			} else {
+				proxy.skipped++
+				fmt.Fprintf(w, "  ! proxy bypass skipped for %s: a matching route could not be confirmed for all addresses\n", d)
+			}
 		}
 	}
 	if len(fake) > 0 {

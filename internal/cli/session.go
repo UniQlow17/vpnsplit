@@ -33,7 +33,7 @@ func acquireInfo(ctx context.Context, mgr *router.Manager, mode string, out io.W
 	if err != nil {
 		return nil, info, err
 	}
-	if info.Recovered.Total()+info.Recovered.Forgotten > 0 {
+	if info.Recovered.Total()+info.Recovered.Forgotten > 0 || info.Recovered.ProxyBypass {
 		fmt.Fprintln(out, "recovered after an earlier run:", info.Recovered.Describe(false))
 	}
 	if n := info.Recovered.Notice(false); n != "" {

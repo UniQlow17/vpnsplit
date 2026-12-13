@@ -105,6 +105,54 @@ type State struct {
 	// Tun6 is the state of the automatic IPv6 tunnels of Windows (Teredo, 6to4,
 	// ISATAP) as it was before they were turned off; they are put back at the end.
 	Tun6 *Tunnels6 `json:"tun6,omitempty"`
+	// ProxyBypass is the Windows LAN proxy bypass list changed by this tool.
+	ProxyBypass *ProxyBypass `json:"proxy_bypass,omitempty"`
+}
+
+// MaxProxyBypassBytes bounds each proxy bypass list stored in the journal.
+const MaxProxyBypassBytes = 32 << 10
+
+// ProxyBypass records the user and the exact values before and after a Windows
+// proxy bypass change. Restoration only replaces the value written by vpnsplit.
+type ProxyBypass struct {
+	SID    string `json:"sid"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+// Validate verifies the bounds and ownership fields of a proxy journal entry.
+func (p ProxyBypass) Validate() error {
+	if !validProxySID(p.SID) {
+		return fmt.Errorf("invalid Windows user SID in proxy bypass entry")
+	}
+	if p.Before == p.After || len(p.Before) > MaxProxyBypassBytes || len(p.After) > MaxProxyBypassBytes ||
+		hasControl(p.Before) || hasControl(p.After) {
+		return fmt.Errorf("invalid Windows proxy bypass values in journal")
+	}
+	return nil
+}
+
+func validProxySID(s string) bool {
+	// A Windows account SID has revision 1, a 48-bit identifier authority and
+	// up to 15 uint32 subauthorities. WinINET checks the exact interactive SID.
+	if !strings.HasPrefix(s, "S-1-") || len(s) > 184 {
+		return false
+	}
+	fields := strings.Split(s[len("S-1-"):], "-")
+	if len(fields) < 2 || len(fields) > 16 {
+		return false
+	}
+	for i, field := range fields {
+		bits := 32
+		if i == 0 {
+			bits = 48
+		}
+		n, err := strconv.ParseUint(field, 10, bits)
+		if err != nil || strconv.FormatUint(n, 10) != field {
+			return false
+		}
+	}
+	return true
 }
 
 // Tunnels6 holds the settings of the automatic IPv6 tunnelling of Windows that
@@ -162,7 +210,8 @@ func (t *Tunnels6) Sanitize() (dropped int) {
 
 // Empty reports whether nothing is applied.
 func (s *State) Empty() bool {
-	return len(s.Routes) == 0 && len(s.Rules) == 0 && len(s.Resolvers) == 0 && s.Sig == "" && s.Tun6.Empty()
+	return len(s.Routes) == 0 && len(s.Rules) == 0 && len(s.Resolvers) == 0 && s.Sig == "" &&
+		s.Tun6.Empty() && s.ProxyBypass == nil
 }
 
 // ValidResolverEntry reports whether id is a DNS journal entry in the format
@@ -292,6 +341,12 @@ func (s *State) Sanitize() (warnings []string) {
 			s.Tun6 = nil
 		}
 	}
+	if s.ProxyBypass != nil {
+		if err := s.ProxyBypass.Validate(); err != nil {
+			warnings = append(warnings, "journal: proxy bypass entry dropped: "+err.Error())
+			s.ProxyBypass = nil
+		}
+	}
 	if len(s.Sig) > 1024 || hasControl(s.Sig) {
 		s.Sig = ""
 	}
@@ -380,5 +435,9 @@ func (s *State) merge(o *State) {
 	if s.Tun6.Empty() && !o.Tun6.Empty() {
 		c := *o.Tun6
 		s.Tun6 = &c
+	}
+	if s.ProxyBypass == nil && o.ProxyBypass != nil {
+		p := *o.ProxyBypass
+		s.ProxyBypass = &p
 	}
 }

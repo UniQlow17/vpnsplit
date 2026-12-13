@@ -114,7 +114,7 @@ func TestDiagProxy(t *testing.T) {
 	noCode(t, diagnose(in), "PROXY_ON")
 	in.cl.Proxy = clientcfg.Proxy{Known: true, Enabled: true, Server: "a:1"}
 	in.env.CorpOK, in.env.HomeOK = false, false
-	noCode(t, diagnose(in), "PROXY_ON")
+	wantCode(t, diagnose(in), "PROXY_ON", DiagWarn)
 }
 
 func TestDiagTunConfigs(t *testing.T) {

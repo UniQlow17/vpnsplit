@@ -269,6 +269,10 @@ func TestLoadCleansStaleTmp(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.load()
+	if _, err := os.Lstat(old); err != nil {
+		t.Fatalf("unlocked read removed temporary file: %v", err)
+	}
+	e.read(true)
 	if _, err := os.Lstat(old); !os.IsNotExist(err) {
 		t.Error("stale temporary file left")
 	}
@@ -458,5 +462,71 @@ func TestLegacyDropsTun6AndRootZone(t *testing.T) {
 	}
 	if j := strings.Join(warns, "|"); !strings.Contains(j, "IPv6 tunnel") {
 		t.Errorf("no warning: %q", warns)
+	}
+}
+
+func TestMigrationBlockedDirectoryPreservesBothJournals(t *testing.T) {
+	e, journal, legacy := testStateEnv(t, true)
+	jp := write(t, journal, stateFile, `{"routes":[`+goodRoute+`]}`)
+	lp := write(t, legacy, stateFile, legacyState)
+	before := readStr(t, jp)
+	e.dir = func(bool) (string, error) { return "", errors.New("untrusted owner") }
+	_, _, status := e.read(true)
+	if status != JournalUnreadable || readStr(t, jp) != before || readStr(t, lp) != legacyState {
+		t.Fatal("blocked migration changed journals")
+	}
+	info := e.legacyPending()
+	if len(info) != 1 || !strings.Contains(legacyReasonRu(info[0].Reason), "untrusted owner") {
+		t.Fatalf("missing cause: %+v", info)
+	}
+}
+
+func TestMigrationRepeatedDoesNotDuplicate(t *testing.T) {
+	e, _, legacy := testStateEnv(t, true)
+	write(t, legacy, stateFile, legacyState)
+	first, _, status := e.read(true)
+	if status != JournalOK || len(first.Routes) != 1 {
+		t.Fatalf("first: %+v %v", first, status)
+	}
+	second, _, status := e.read(true)
+	if status != JournalOK || len(second.Routes) != 1 {
+		t.Fatalf("second: %+v %v", second, status)
+	}
+}
+
+func TestMigrationSaveFailurePreservesBothJournals(t *testing.T) {
+	e, journal, legacy := testStateEnv(t, true)
+	jp := write(t, journal, stateFile, `{"routes":[`+goodRoute+`]}`)
+	lp := write(t, legacy, stateFile, legacyState)
+	before := readStr(t, jp)
+	e.dir = func(create bool) (string, error) {
+		if create {
+			return "", errors.New("injected save failure")
+		}
+		return journal, nil
+	}
+	_, warns, _ := e.read(true)
+	if readStr(t, jp) != before || readStr(t, lp) != legacyState {
+		t.Fatal("failed save changed journals")
+	}
+	if !strings.Contains(strings.Join(warns, ";"), "injected save failure") {
+		t.Fatalf("missing failure: %v", warns)
+	}
+}
+
+func TestReadOnlyBrokenJournalIsUntouched(t *testing.T) {
+	for _, elevated := range []bool{false, true} {
+		e, journal, legacy := testStateEnv(t, elevated)
+		const broken = `{"routes":[`
+		jp := write(t, journal, stateFile, broken)
+		lp := write(t, legacy, stateFile, legacyState)
+		_, _, status := e.load()
+		if status != JournalUnreadable || readStr(t, jp) != broken || readStr(t, lp) != legacyState {
+			t.Fatal("read changed a broken journal")
+		}
+		bad, _ := filepath.Glob(jp + ".bad.*")
+		if len(bad) != 0 {
+			t.Fatalf("read archived journal without lock: %v", bad)
+		}
 	}
 }

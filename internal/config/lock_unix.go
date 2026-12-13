@@ -8,6 +8,10 @@ import (
 	"syscall"
 )
 
+func lockStateDir() (*Lock, error) { return lockStateDirDefault() }
+
+func directoryRecoveryWarning(string) string { return "" }
+
 func openLockFile(path string) (*os.File, error) {
 	// O_NOFOLLOW: the directory is root's, but a link is never followed anyway
 	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)

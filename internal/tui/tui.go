@@ -40,15 +40,16 @@ const (
 type (
 	tickMsg   time.Time
 	statusMsg struct {
-		cfg          *config.Config
-		env          router.Env
-		st           *config.State
-		routes       int
-		apply, reset bool                 // what auto mode should do
-		warns        []string             // config and journal problems found while loading
-		journal      config.JournalStatus // whether the protected journal could be read
-		diff         *router.Baseline     // the system against the state before the start; nil without rights
-		diags        []router.Diag        // findings about the environment (proxy, client settings, overlaps...)
+		configGeneration uint64
+		cfg              *config.Config
+		env              router.Env
+		st               *config.State
+		routes           int
+		apply, reset     bool                 // what auto mode should do
+		warns            []string             // config and journal problems found while loading
+		journal          config.JournalStatus // whether the protected journal could be read
+		diff             *router.Baseline     // the system against the state before the start; nil without rights
+		diags            []router.Diag        // findings about the environment (proxy, client settings, overlaps...)
 	}
 	opDone struct {
 		title string
@@ -68,53 +69,55 @@ type (
 )
 
 type model struct {
-	sc          screen
-	cursor      int
-	frame       int
-	cfg         *config.Config
-	env         router.Env
-	needApply   bool
-	needReset   bool
-	routes      int
-	st          *config.State
-	warns       []string
-	warnShown   string // the warnings already flashed, to flash a new set only
-	journal     config.JournalStatus
-	delAsk      bool // rules: waiting for "delete this rule?" answer
-	scroll      int  // status screen
-	admin       bool
-	mgr         *router.Manager     // owns the journal; nil without administrator rights and in tests
-	readOnly    string              // why this copy may not change the network (no rights, or another copy owns it); "" if it may
-	lastSession string              // how the previous session ended (from a file), shown on the status screen
-	diff        *router.Baseline    // live difference from the state before the start (routes and rules only)
-	diffSeq     int                 // number of the last request for the full comparison
-	diffReading bool                // the request with number diffSeq is not answered yet
-	diffPartial bool                // the comparison was read while routes were being changed: it may be incomplete
-	fullDiff    *router.Baseline    // the same with the DNS entries, taken when the diagnostics screen is opened
-	diags       []router.Diag       // findings about the environment, from the last refresh
-	tr          *trayLink           // the icon in the notification area; nil without one
-	resize      bool                // tell the user to enlarge a window that is too small
-	refit       func(termsize.Size) // enlarges the window once more after the first status (nil: not at all)
-	refitted    bool                // the window was fitted for the filled-in menu already
-	small       bool                // resize is on and the window is smaller than the full menu needs: the footer asks to enlarge it
-	on          bool                // the split switch: ON applies and keeps the routes in sync (every 2 s), OFF removes them
-	autoWait    int                 // frame before which the sync does not try again
-	busy        string
-	quiet       bool
-	resTitle    string
-	resText     string
-	resErr      bool
-	ifs         []netif.Info
-	pickStep    int
-	input       textinput.Model
-	inputting   bool
-	purpose     string
-	flash       string
-	flashAt     int
-	spin        spinner.Model
-	refreshing  bool
+	sc               screen
+	cursor           int
+	frame            int
+	cfg              *config.Config
+	configGeneration uint64 // incremented after a successful local save
+	env              router.Env
+	needApply        bool
+	needReset        bool
+	routes           int
+	st               *config.State
+	warns            []string
+	warnShown        string // the warnings already flashed, to flash a new set only
+	journal          config.JournalStatus
+	delAsk           bool // rules: waiting for "delete this rule?" answer
+	scroll           int  // status screen
+	admin            bool
+	mgr              *router.Manager     // owns the journal; nil without administrator rights and in tests
+	readOnly         string              // why this copy may not change the network (no rights, or another copy owns it); "" if it may
+	lastSession      string              // how the previous session ended (from a file), shown on the status screen
+	diff             *router.Baseline    // live difference from the state before the start (routes and rules only)
+	diffSeq          int                 // number of the last request for the full comparison
+	diffReading      bool                // the request with number diffSeq is not answered yet
+	diffPartial      bool                // the comparison was read while routes were being changed: it may be incomplete
+	fullDiff         *router.Baseline    // the same with the DNS entries, taken when the diagnostics screen is opened
+	diags            []router.Diag       // findings about the environment, from the last refresh
+	tr               *trayLink           // the icon in the notification area; nil without one
+	resize           bool                // tell the user to enlarge a window that is too small
+	refit            func(termsize.Size) // enlarges the window once more after the first status (nil: not at all)
+	refitted         bool                // the window was fitted for the filled-in menu already
+	small            bool                // resize is on and the window is smaller than the full menu needs: the footer asks to enlarge it
+	on               bool                // the split switch: ON applies and keeps the routes in sync (every 2 s), OFF removes them
+	autoWait         int                 // frame before which the sync does not try again
+	busy             string
+	quiet            bool
+	resTitle         string
+	resText          string
+	resErr           bool
+	ifs              []netif.Info
+	pickStep         int
+	input            textinput.Model
+	inputting        bool
+	purpose          string
+	flash            string
+	flashAt          int
+	spin             spinner.Model
+	refreshing       bool
 
 	width, height int // terminal size from tea.WindowSizeMsg; 0 until known
+	consoleSize   func() (termsize.Size, bool)
 	prompt        string
 	inputDef      string    // prefilled text of the input, to tell whether it was touched
 	lastKey       time.Time // when the previous key reached the input (paste detection)
@@ -184,10 +187,10 @@ func tick() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-func refreshCmd() tea.Cmd {
+func refreshCmd(generation uint64) tea.Cmd {
 	return func() tea.Msg {
 		st, warns, journal := config.LoadStateStatus()
-		s := statusMsg{routes: len(st.Routes), st: st, warns: warns, journal: journal}
+		s := statusMsg{configGeneration: generation, routes: len(st.Routes), st: st, warns: warns, journal: journal}
 		if w := deadSessionDNSWarning(st); w != "" {
 			s.warns = append(s.warns, w)
 		}
@@ -226,7 +229,7 @@ func opCmd(title string, quiet bool, f func(w io.Writer) error) tea.Cmd {
 	}
 }
 
-func (m model) Init() tea.Cmd { return tea.Batch(tick(), refreshCmd(), m.spin.Tick) }
+func (m model) Init() tea.Cmd { return tea.Batch(tick(), refreshCmd(m.configGeneration), m.spin.Tick) }
 
 func (m *model) startApply(quiet bool) tea.Cmd {
 	if m.cfg == nil {
@@ -392,9 +395,16 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.frame++
 		var cmds []tea.Cmd
 		cmds = append(cmds, tick())
+		if m.consoleSize != nil {
+			if size, ok := m.consoleSize(); ok && (size.Cols != m.width || size.Rows != m.height) {
+				cmds = append(cmds, func() tea.Msg {
+					return tea.WindowSizeMsg{Width: size.Cols, Height: size.Rows}
+				})
+			}
+		}
 		if m.frame%20 == 0 && !m.refreshing {
 			m.refreshing = true
-			cmds = append(cmds, refreshCmd())
+			cmds = append(cmds, refreshCmd(m.configGeneration))
 		}
 		return m, tea.Batch(cmds...)
 
@@ -420,6 +430,12 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, c
 
 	case statusMsg:
+		if msg.configGeneration != m.configGeneration {
+			// This read started before a local save. Neither its config nor
+			// its routing decisions describe the user's current selection.
+			m.refreshing = true
+			return m, refreshCmd(m.configGeneration)
+		}
 		m.refreshing = false
 		m.cfg, m.env, m.routes, m.st = msg.cfg, msg.env, msg.routes, msg.st
 		m.needApply, m.needReset = msg.apply, msg.reset
@@ -454,7 +470,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.on, m.autoWait = true, 0
 		m.setFlash("Маршруты забраны в сессию: при выходе будут сняты")
 		m.refreshing = true
-		return m, refreshCmd()
+		return m, refreshCmd(m.configGeneration)
 
 	case opDone:
 		m.busy = ""
@@ -471,7 +487,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.refreshing = true
-		return m, refreshCmd()
+		return m, refreshCmd(m.configGeneration)
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -730,8 +746,8 @@ func resizeAsk(want termsize.Size) string {
 	return "Окно меньше нужного: увеличьте его до " + want.String() + " (столбцов × строк), чтобы видеть всё меню"
 }
 
-// ruleAction is a row of actions on the rules screen.
-type ruleAction struct{ purpose string }
+// ruleAction is an action and its label on the rules screen.
+type ruleAction struct{ purpose, label string }
 
 // hasKind reports whether rules of a kind matter with the setting of the rest.
 func (m model) hasKind(kind string) bool {
@@ -741,12 +757,12 @@ func (m model) hasKind(kind string) bool {
 // ruleActions are the action rows before the rules: add for each kind that
 // matters with the setting "rest of the traffic".
 func (m model) ruleActions() []ruleAction {
-	acts := []ruleAction{{"rule"}}
+	acts := []ruleAction{{"rule", "Добавить через корп. VPN…"}}
 	if m.hasKind(config.DestDirect) {
-		acts = append(acts, ruleAction{"direct"})
+		acts = append(acts, ruleAction{"direct", "Добавить напрямую, мимо VPN…"})
 	}
 	if m.hasKind(config.DestHome) {
-		acts = append(acts, ruleAction{"home"})
+		acts = append(acts, ruleAction{"home", "Добавить через домашний VPN…"})
 	}
 	return acts
 }
@@ -822,7 +838,17 @@ func (m model) statusLines() []string {
 	}
 	h("Подключение")
 	line("  Корп. VPN:  %s", vpn(e.CorpOK, e.Corp, c.Corp))
-	line("  Домашний:   %s", vpn(e.HomeOK, e.Home, c.Home))
+	if e.HomeProxy {
+		status := "системный прокси (авто)"
+		if e.ProxyApplied(m.st) {
+			status += ", исключения применены"
+		}
+		line("  Домашний:   %s", sGreen.Render(status))
+	} else if m.homeProxyOnly() {
+		line("  Домашний:   %s", sYel.Render("системный прокси включён, нужен TUN для разделения"))
+	} else {
+		line("  Домашний:   %s", vpn(e.HomeOK, e.Home, c.Home))
+	}
 	if e.GWOK {
 		line("  Напрямую:   %s", sGreen.Render(e.GW.Iface+" -> "+e.GW.Router))
 	} else {
@@ -917,7 +943,7 @@ func (m model) statusLines() []string {
 	}
 	if d := m.shownDiff(); d != nil {
 		out = append(out, "")
-		h("Отличия от состояния до запуска (как `vpnsplit diff`)")
+		h("Изменения сети после запуска")
 		if m.diffReading {
 			line("  %s", sGray.Render("читаю…"))
 		}
@@ -925,11 +951,8 @@ func (m model) statusLines() []string {
 			line("  %s", sYel.Render("Список может быть неполным: во время чтения шло применение"))
 		}
 		if d.Checked {
-			line("  %s", d.Describe(true))
-			if !d.Restored() {
-				for _, l := range d.Lines(true) {
-					line("    %s", sGray.Render(l))
-				}
+			for _, l := range networkChangeLines(*d, m.st) {
+				line("  %s", l)
 			}
 		} else {
 			line("  %s", sGray.Render(d.Lines(true)[0]))
@@ -1006,25 +1029,38 @@ func (m *model) choose(name string) {
 	if m.cfg == nil {
 		m.cfg = config.New()
 	}
-	if m.pickStep == 0 {
-		m.cfg.Corp = name
-		m.pickStep, m.cursor = 1, 0
-		return
-	}
-	if name == m.cfg.Corp && !netif.IsAuto(name) {
+	if m.pickStep != 0 && name == m.cfg.Corp && !netif.IsAuto(name) {
 		m.setFlash("Корп. и домашний VPN должны отличаться")
 		return
 	}
-	m.cfg.Home = name
-	m.save()
+	previous := m.cfg
+	next := *previous
+	if m.pickStep == 0 {
+		next.Corp = name
+	} else {
+		next.Home = name
+	}
+	m.cfg = &next
+	if !m.save() {
+		m.cfg = previous
+		return
+	}
+	if m.pickStep == 0 {
+		m.pickStep, m.cursor = 1, 0
+		m.setFlash("Корпоративный VPN сохранён")
+		return
+	}
 	m.sc, m.cursor = scAdvanced, advAdapters
 	m.setFlash("VPN сохранены")
 }
 
-func (m *model) save() {
+func (m *model) save() bool {
 	if err := config.Save(m.cfg); err != nil {
 		m.setFlash("Ошибка сохранения: " + err.Error())
+		return false
 	}
+	m.configGeneration++
+	return true
 }
 
 func (m *model) beginInput(purpose, val, prompt string) {

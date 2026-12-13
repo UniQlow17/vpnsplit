@@ -136,7 +136,7 @@ func makeDiff(st *config.State, p *plan, tbl *table, rs *ruleSet, partial bool) 
 // nothing unrecorded. Entries that turn out not to be created are harmless:
 // removal ignores what is not there.
 func (d *diff) planned(st *config.State, newIDs []string) *config.State {
-	n := &config.State{Sig: pendingSig, DNSSig: st.DNSSig}
+	n := &config.State{Sig: pendingSig, DNSSig: st.DNSSig, ProxyBypass: st.ProxyBypass}
 	seen := map[rkey]bool{}
 	for _, list := range [][]config.Route{d.keep, d.readd, d.adopt, d.add, d.del} {
 		for _, r := range list {
@@ -350,7 +350,7 @@ func (m *Manager) reconcile(st *config.State, p *plan, tbl *table, rs *ruleSet, 
 	}
 	var sum summary
 
-	out := &config.State{Sig: sig, DNSSig: dnsSig}
+	out := &config.State{Sig: sig, DNSSig: dnsSig, ProxyBypass: st.ProxyBypass}
 	out.Routes = append(out.Routes, d.keep...)
 	out.Routes = append(out.Routes, d.adopt...)
 	sum.unchanged = len(d.keep) + len(d.adopt)
@@ -638,6 +638,25 @@ func (m *Manager) reconcile(st *config.State, p *plan, tbl *table, rs *ruleSet, 
 			out.Sig = pendingSig // the full plan follows and sets the real one
 		}
 	}
+	var proxyErr error
+	if p.proxy != nil && m.ctx.Err() == nil {
+		proxyTable, _ := m.readTables()
+		if sum.failed != 0 || !proxyTable.known || (len(items) != 0 && out.DNSSig == "") {
+			proxyErr = errors.New("Windows proxy bypass skipped: routes or DNS were not fully applied")
+			out.Sig = pendingSig
+		} else {
+			changed, err := m.applyProxyBypass(out, p.proxy, proxyEntries(p, proxyTable, w))
+			if err != nil {
+				return err
+			}
+			if changed {
+				fmt.Fprintln(w, "  + Windows proxy bypass: CORP and DIRECT rules")
+				changes = true
+			} else {
+				fmt.Fprintln(w, "  = Windows proxy bypass: no new exceptions needed")
+			}
+		}
+	}
 	if changes || out.Sig != st.Sig {
 		if err := m.save(out); err != nil {
 			fmt.Fprintf(w, "  ! journal: %v\n", err)
@@ -649,6 +668,12 @@ func (m *Manager) reconcile(st *config.State, p *plan, tbl *table, rs *ruleSet, 
 	}
 	fmt.Fprintf(w, "done: %d added, %d already in place, %d unchanged, %d removed, %d failed. Undo anytime with: vpnsplit reset\n",
 		sum.added, sum.kept, sum.unchanged, sum.removed, sum.failed)
+	if proxyErr != nil {
+		return proxyErr
+	}
+	if p.proxy != nil && p.proxy.skipped > 0 {
+		return fmt.Errorf("Windows proxy bypass incomplete: %d rule(s) skipped because their routes could not be verified", p.proxy.skipped)
+	}
 	return nil
 }
 
