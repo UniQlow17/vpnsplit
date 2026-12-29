@@ -260,6 +260,9 @@ func (m *Manager) reconcile(st *config.State, p *plan, tbl *table, rs *ruleSet, 
 	defer m.flushNotes() // what was found in place and left alone (noteKept) is written once
 	d := makeDiff(st, p, tbl, rs, partial)
 	dnsSig, items := p.dnsSig(), p.dnsItems()
+	if forwarderLive.Load() {
+		dnsSig = withForwarderSig(dnsSig)
+	}
 	newIDs := p.dnsIDs()
 	// the entries in place stay while they point where the plan wants them to (the
 	// adapter and the servers); a plan that changes only the zones adds the new
@@ -789,6 +792,9 @@ func drifted(b Backend, st *config.State) bool {
 		if missing, err := missingResolvers(b, st.Resolvers); err == nil && len(missing) > 0 {
 			return true
 		}
+	}
+	if splitStubMissing(st.Resolvers) {
+		return true
 	}
 	return false
 }

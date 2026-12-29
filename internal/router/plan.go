@@ -631,16 +631,16 @@ func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *ta
 			fmt.Fprintf(w, "corp DNS: %s\n", strings.Join(servers, ", "))
 		}
 		addNetworks(cfg.Networks, corp)
-		if len(cfg.Domains) > 0 {
+		if hosts := hostRules(cfg.Domains); len(hosts) > 0 {
 			fmt.Fprintln(w, "resolving corp domains...")
-			ips, dropped := m.resolveProxyDomains(cfg.Domains, servers, nil, true, w, p.proxy, e.Corp.Name)
+			ips, dropped := m.resolveProxyDomains(hosts, servers, nil, true, w, p.proxy, e.Corp.Name)
 			p.warns = append(p.warns, dropped...)
 			for _, ip := range ips {
 				corp(ip)
 			}
 		}
 		if cfg.SplitDNS && len(servers) > 0 {
-			p.dns = cleanZones(e.Corp.Name, servers, append(zones, cfg.Domains...), cfg.DirectDomains, journalResolvers(st))
+			p.dns = cleanZones(e.Corp.Name, servers, append(zones, zoneRules(cfg.Domains)...), zoneRules(cfg.DirectDomains), journalResolvers(st))
 		}
 	}
 	for _, r := range corpRoutes {
@@ -660,9 +660,9 @@ func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *ta
 		for _, n := range expandNets(cfg.HomeNetworks, w) {
 			home(n)
 		}
-		if len(cfg.HomeDomains) > 0 {
+		if hosts := hostRules(cfg.HomeDomains); len(hosts) > 0 {
 			fmt.Fprintln(w, "resolving home domains...")
-			ips, dropped := m.resolveDomains(cfg.HomeDomains, nil, nil, true, w)
+			ips, dropped := m.resolveDomains(hosts, nil, nil, true, w)
 			p.warns = append(p.warns, dropped...)
 			for _, ip := range ips {
 				home(ip)
@@ -700,16 +700,18 @@ func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *ta
 			} else {
 				p.warns = append(p.warns, "no DNS server of the provider is usable: the domains that go direct are resolved by the system resolver")
 			}
-			fmt.Fprintln(w, "resolving direct domains...")
-			ips, dropped := m.resolveProxyDomains(cfg.DirectDomains, servers, av.whyServer, false, w, p.proxy, e.GW.Iface)
-			p.warns = append(p.warns, dropped...)
-			for _, ip := range ips {
-				direct(ip)
+			if hosts := hostRules(cfg.DirectDomains); len(hosts) > 0 {
+				fmt.Fprintln(w, "resolving direct domains...")
+				ips, dropped := m.resolveProxyDomains(hosts, servers, av.whyServer, false, w, p.proxy, e.GW.Iface)
+				p.warns = append(p.warns, dropped...)
+				for _, ip := range ips {
+					direct(ip)
+				}
 			}
 			// with the rest going home the applications must ask the same server, or they
 			// get another address than the one the route was made for
 			if (restHome || e.HomeProxy) && len(servers) > 0 {
-				p.direct = cleanZones(e.GW.Iface, servers, cfg.DirectDomains, nil, journalResolvers(st))
+				p.direct = cleanZones(e.GW.Iface, servers, zoneRules(cfg.DirectDomains), nil, journalResolvers(st))
 			}
 		}
 	}
@@ -846,6 +848,27 @@ func policyFor(routes []config.Route, pfx []netip.Prefix, tbl *table, rs *ruleSe
 		}
 	}
 	return out, warns
+}
+
+// hostRules keeps the domain rules that name a host. A mask or a TLD is a
+// DNS suffix: looking it up as a host would not yield the addresses under it.
+func hostRules(domains []string) []string {
+	var out []string
+	for _, d := range domains {
+		if config.HostLookup(d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// zoneRules turns domain rules into the DNS zones they stand for.
+func zoneRules(domains []string) []string {
+	var out []string
+	for _, d := range domains {
+		out = append(out, config.ZoneOf(d))
+	}
+	return out
 }
 
 // cleanZones prepares the zones for the per-domain DNS entries: lower case,

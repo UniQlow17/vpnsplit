@@ -640,13 +640,13 @@ func (m model) updateKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case k == "esc":
 			m.sc, m.cursor = scMenu, itemRules
 		case k == "a" || k == "n" || on == "rule":
-			m.beginInput("rule", "", "Через корп. VPN — сеть / IP / домен / AS: ")
+			m.beginInput("rule", "", "Через корп. VPN — сеть / IP / домен / маска / AS: ")
 			return m, textinput.Blink
 		case (k == "b" || on == "direct") && m.hasKind(config.DestDirect):
-			m.beginInput("direct", "", "Напрямую, мимо VPN — сеть / IP / домен / AS: ")
+			m.beginInput("direct", "", "Напрямую, мимо VPN — сеть / IP / домен / маска / AS: ")
 			return m, textinput.Blink
 		case (k == "h" || on == "home") && m.hasKind(config.DestHome):
-			m.beginInput("home", "", "Через домашний VPN — сеть / IP / домен / AS: ")
+			m.beginInput("home", "", "Через домашний VPN — сеть / IP / домен / маска / AS: ")
 			return m, textinput.Blink
 		case k == "enter" || k == " " || k == "d" || k == "delete" || k == "backspace":
 			if m.cursor >= len(acts) {
@@ -867,7 +867,11 @@ func (m model) statusLines() []string {
 			line("    %s %s", n, sGray.Render(kind))
 		}
 		for _, d := range domains {
-			line("    %s %s", d, sGray.Render("домен"))
+			kind := "домен"
+			if config.IsMask(d) {
+				kind = "маска"
+			}
+			line("    %s %s", d, sGray.Render(kind))
 		}
 	}
 	titles := map[string]string{config.DestCorp: "Через корп. VPN", config.DestDirect: "Напрямую, мимо VPN", config.DestHome: "Через домашний VPN"}

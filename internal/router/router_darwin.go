@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,15 +35,84 @@ func routeCmd(args ...string) error {
 const (
 	// ownMetric is only recorded in the journal: BSD routes have no metric.
 	ownMetric = 1
-	// routesTagged: routes carry RTF_PROTO2 (see addRoute), but the table is
-	// not read here, so the tag is never checked.
+	// routesTagged stays false: netstat shows PROTO2 as "2" only on some of
+	// our routes (/1 and a few /32s often have no "2"), so the tag cannot
+	// decide ownership. The table is still read, so a missing journal route
+	// is noticed and put back.
 	routesTagged = false
 )
 
-// listRoutes: the table is read through the PF_ROUTE sysctl (NET_RT_DUMP2),
-// which needs x/net/route or hand-written sockaddr parsing; neither can be
-// tested here, so the journal alone says what is in the table.
-func listRoutes() ([]OSRoute, error) { return nil, ErrNoTable }
+// listRoutes reads the IPv4 table from `netstat -rn`. Darwin has no metric;
+// every route is reported with ownMetric so the journal key matches.
+func listRoutes() ([]OSRoute, error) {
+	out, err := sysexec.Command("netstat", "-rn", "-f", "inet").Output()
+	if err != nil {
+		return nil, err
+	}
+	return parseDarwinNetstat(string(out)), nil
+}
+
+func parseDarwinNetstat(out string) []OSRoute {
+	var routes []OSRoute
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 4 {
+			continue
+		}
+		dest, ok := parseDarwinDest(f[0])
+		if !ok {
+			continue
+		}
+		iface := f[3]
+		if iface == "" || strings.HasPrefix(iface, "link#") {
+			continue
+		}
+		r := OSRoute{Dest: dest, Iface: iface, Metric: ownMetric, Ours: strings.Contains(f[2], "2")}
+		if ip, err := netip.ParseAddr(f[1]); err == nil && ip.Is4() {
+			r.Gateway = ip
+		}
+		routes = append(routes, r)
+	}
+	return routes
+}
+
+func parseDarwinDest(s string) (netip.Prefix, bool) {
+	if s == "default" {
+		return netip.PrefixFrom(netip.IPv4Unspecified(), 0), true
+	}
+	ip, bits := s, -1
+	if host, mask, ok := strings.Cut(s, "/"); ok {
+		n, err := strconv.Atoi(mask)
+		if err != nil || n < 0 || n > 32 {
+			return netip.Prefix{}, false
+		}
+		ip, bits = host, n
+	}
+	parts := strings.Split(ip, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return netip.Prefix{}, false
+	}
+	for _, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 || n > 255 {
+			return netip.Prefix{}, false
+		}
+	}
+	if bits < 0 {
+		bits = 8 * len(parts)
+		if len(parts) == 4 {
+			bits = 32
+		}
+	}
+	for len(parts) < 4 {
+		parts = append(parts, "0")
+	}
+	addr, err := netip.ParseAddr(strings.Join(parts, "."))
+	if err != nil || !addr.Is4() {
+		return netip.Prefix{}, false
+	}
+	return netip.PrefixFrom(addr, bits).Masked(), true
+}
 
 func addRoute(r config.Route) error {
 	if err := config.ValidateRoute(r); err != nil {
@@ -267,8 +338,13 @@ func addResolver(path string, servers []string) error {
 	}
 	var b strings.Builder
 	b.WriteString(resolverMarker + "\n")
-	for _, s := range servers {
-		b.WriteString("nameserver " + s + "\n")
+	if forwarderLive.Load() {
+		b.WriteString("nameserver " + forwarderIP + "\n")
+		b.WriteString("port " + forwarderPort + "\n")
+	} else {
+		for _, s := range servers {
+			b.WriteString("nameserver " + s + "\n")
+		}
 	}
 	// O_EXCL|O_NOFOLLOW: never write through a link planted at the path
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)

@@ -36,11 +36,54 @@ func NormalizeRule(s string) (isNet bool, val string, err error) {
 		}
 		return true, a.String() + "/32", nil
 	}
+	mask := strings.HasPrefix(s, "*.")
 	s = strings.TrimSuffix(strings.TrimPrefix(s, "*."), ".")
-	if last := s[strings.LastIndex(s, ".")+1:]; !strings.Contains(s, ".") || !ValidZone(s) || strings.Trim(last, "0123456789") == "" {
+	s = foldRF(s)
+	if last := s[strings.LastIndex(s, ".")+1:]; s == "localhost" || s == "as" || !ValidZone(s) || strings.Trim(last, "0123456789") == "" || (!strings.Contains(s, ".") && !tldLabel(s)) {
 		return false, "", fmt.Errorf("%q is neither a CIDR/IP nor a domain (ASCII letters, digits, '-', '_' and '.'; for non-ASCII names use punycode, e.g. xn--e1afmkfd.xn--p1ai)", clip(s))
 	}
+	if mask {
+		return false, "*." + s, nil
+	}
 	return false, s, nil
+}
+
+// tldLabel reports whether s can be a top-level zone: letters or punycode,
+// no leading or trailing hyphen.
+func tldLabel(s string) bool {
+	if s == "" || strings.HasPrefix(s, "-") || strings.HasSuffix(s, "-") || strings.Contains(s, "_") {
+		return false
+	}
+	for _, r := range s {
+		if r >= 'a' && r <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
+// foldRF turns the .рф label into punycode so *.рф can be typed as a rule.
+// Other internationalized names still have to be given as punycode.
+func foldRF(s string) string {
+	parts := strings.Split(s, ".")
+	for i, p := range parts {
+		if p == "рф" {
+			parts[i] = "xn--p1ai"
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
+// IsMask reports whether a domain rule is a suffix mask ("*.example.com").
+func IsMask(rule string) bool { return strings.HasPrefix(rule, "*.") }
+
+// ZoneOf returns the DNS zone of a domain rule: the mask without "*.".
+func ZoneOf(rule string) string { return strings.TrimPrefix(rule, "*.") }
+
+// HostLookup reports whether a domain rule names a host that can be resolved
+// to addresses. A mask or a TLD such as "ru" is a DNS suffix only.
+func HostLookup(domain string) bool {
+	return !IsMask(domain) && strings.Contains(domain, ".")
 }
 
 // IsAS reports whether a network rule is an autonomous system ("AS49675").

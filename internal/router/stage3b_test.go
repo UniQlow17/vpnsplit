@@ -266,10 +266,10 @@ func hasID(ids []string, zone string) bool {
 func TestDirectZonesGoToTheProviderDNS(t *testing.T) {
 	needDNS(t)
 	a, cfg := splitDNSRig(t)
-	cfg.DirectDomains = []string{"bank.example"}
+	cfg.DirectDomains = []string{"bank.example", "*.ru"}
 	tbl, rs := a.m.readTables()
 	p := a.m.buildPlan(cfg, *a.env, &config.State{}, tbl, rs, &discard{})
-	if p.direct == nil || !hasID(p.direct.ids, "bank.example") || strings.Join(p.direct.servers, ",") != "192.168.77.53" || p.direct.iface != "eth0" {
+	if p.direct == nil || !hasID(p.direct.ids, "bank.example") || !hasID(p.direct.ids, "ru") || strings.Join(p.direct.servers, ",") != "192.168.77.53" || p.direct.iface != "eth0" {
 		t.Fatalf("direct DNS plan: %+v", p.direct)
 	}
 	if p.dns == nil || hasID(p.dns.ids, "bank.example") {

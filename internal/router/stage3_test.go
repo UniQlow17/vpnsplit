@@ -77,6 +77,27 @@ func TestDirectDomainsUseTheProviderDNS(t *testing.T) {
 	}
 }
 
+// A TLD rule is a DNS suffix: it is not looked up as a host, and the provider
+// DNS still gets a route so the zone can be installed.
+func TestDirectTLDIsNotResolvedAsAHost(t *testing.T) {
+	a := newApplyRig(t)
+	ll := &lookupLog{answers: map[string][]netip.Addr{"ru": addrs("93.184.216.34")}}
+	a.m.lookup = ll.lookup
+	a.m.physDNS = func(string) []string { return []string{"192.168.77.53"} }
+	cfg := testCfg()
+	cfg.DirectDomains = []string{"*.ru", "*.xn--p1ai"}
+	a.apply(t, cfg)
+	if len(ll.asked) != 0 {
+		t.Errorf("TLD looked up as a host: %q", ll.asked)
+	}
+	if _, ok := journalRoute(a, "93.184.216.34/32"); ok {
+		t.Error("a TLD answer must not become a /32")
+	}
+	if r, ok := journalRoute(a, "192.168.77.53/32"); !ok || r.Via != ViaDirect {
+		t.Errorf("the route to the provider's DNS: %+v %v", r, ok)
+	}
+}
+
 // With no DNS of the provider known the system resolver is used, and the report
 // says so.
 func TestDirectDomainsWithoutProviderDNS(t *testing.T) {

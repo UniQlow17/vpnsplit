@@ -53,7 +53,7 @@ func TestNormalizeRuleStrict(t *testing.T) {
 		ok    bool
 	}{
 		{"Example.COM.", false, "example.com", true},
-		{"  *.Example.com ", false, "example.com", true},
+		{"  *.Example.com ", false, "*.example.com", true},
 		{"10.0.0.0/8", true, "10.0.0.0/8", true},
 		{"::ffff:1.2.3.4", false, "", false},
 		{"1.2.3.4/33", false, "", false},
@@ -163,6 +163,8 @@ func TestValidResolverEntry(t *testing.T) {
 		{"windows", "*.example.com", false},
 		{"windows", "a b.com", false},
 		{"darwin", "/etc/resolver/corp.example.com", true},
+		{"darwin", "/etc/resolver/ru", true},
+		{"darwin", "/etc/resolver/xn--p1ai", true},
 		{"darwin", "/etc/resolver/../zshenv", false},
 		{"darwin", "/etc/resolver/../../Users/x/.zshenv", false},
 		{"darwin", "/etc/zshenv", false},
@@ -230,6 +232,9 @@ func TestIDNNeedsPunycode(t *testing.T) {
 	}
 	if _, v, err := NormalizeRule("xn--e1afmkfd.xn--p1ai"); err != nil || v != "xn--e1afmkfd.xn--p1ai" {
 		t.Errorf("%q %v", v, err)
+	}
+	if _, v, err := NormalizeRule("*.рф"); err != nil || v != "*.xn--p1ai" {
+		t.Errorf("*.рф: %q %v", v, err)
 	}
 }
 

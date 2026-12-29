@@ -42,7 +42,7 @@ func TestSanitizeGarbageConfig(t *testing.T) {
 		}
 	}
 	eq("networks", c.Networks, []string{"10.0.0.0/8", "AS15632"})
-	eq("domains", c.Domains, []string{"ok.example.com", "wild.com"})
+	eq("domains", c.Domains, []string{"ok.example.com", "*.wild.com"})
 	eq("direct networks", c.DirectNetworks, []string{"8.8.8.8/32"})
 	eq("direct domains", c.DirectDomains, []string{"bank.ru"})
 	if len(warns) < 8 {

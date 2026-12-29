@@ -222,6 +222,27 @@ func TestRulesAddAndDelete(t *testing.T) {
 	}
 }
 
+// A mask typed in the menu is stored as a mask, not collapsed to a host name.
+func TestMenuAddsMask(t *testing.T) {
+	m := testModel()
+	m.sc = scRules
+	m.cursor = 1
+	got, _ := m.updateKeys(keyMsg("enter"))
+	m = got.(model)
+	if !m.inputting || m.purpose != "direct" {
+		t.Fatalf("direct add: inputting=%v purpose=%q", m.inputting, m.purpose)
+	}
+	m.input.SetValue("*.example.net")
+	got, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = got.(model)
+	if len(m.cfg.DirectDomains) != 1 || m.cfg.DirectDomains[0] != "*.example.net" {
+		t.Fatalf("direct domains = %v", m.cfg.DirectDomains)
+	}
+	if !strings.Contains(m.flash, "*.example.net") {
+		t.Errorf("flash = %q", m.flash)
+	}
+}
+
 func plain(lines []string) string { return ansi.Strip(strings.Join(lines, "\n")) }
 
 func TestStatusWithoutRightsSaysJournalIsAdminOnly(t *testing.T) {

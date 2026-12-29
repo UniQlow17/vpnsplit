@@ -93,6 +93,12 @@ type Manager struct {
 	planDirty bool            // the notes grew since they were written
 	jhint     []config.Route  // routes the journal listed before they were removed in this run
 	jhintRes  []string        // the same for DNS entries
+
+	fwdMu   sync.Mutex
+	learnMu sync.Mutex
+	jMu     sync.Mutex // journal Load/Save: Apply and the DNS stub
+	fwd     *splitForwarder
+	learned []config.Route // /32 pinned by the live DNS stub, merged into every journal write
 }
 
 // NewManager returns the Manager that works on this OS.
@@ -173,6 +179,20 @@ func (m *Manager) save(st *config.State) error {
 		o := *h.Owner
 		st.Version, st.Owner, st.Mode = h.Version, &o, h.Mode
 	}
+	m.jMu.Lock()
+	defer m.jMu.Unlock()
+	return m.saveLocked(st)
+}
+
+func (m *Manager) saveLocked(st *config.State) error {
+	if m.closed.Load() {
+		return errClosed
+	}
+	if h := m.stamp.Load(); h != nil {
+		o := *h.Owner
+		st.Version, st.Owner, st.Mode = h.Version, &o, h.Mode
+	}
+	m.mergeLearned(st)
 	return m.store.Save(st)
 }
 
@@ -181,7 +201,27 @@ func (m *Manager) saveBare(st *config.State) error {
 	if m.closed.Load() {
 		return errClosed
 	}
+	m.jMu.Lock()
+	defer m.jMu.Unlock()
 	return m.store.Save(st)
+}
+
+// mergeLearned keeps the /32 routes the DNS stub pinned after the plan was
+// built: Apply writes the journal from its own snapshot and would otherwise
+// drop them.
+func (m *Manager) mergeLearned(st *config.State) {
+	m.learnMu.Lock()
+	defer m.learnMu.Unlock()
+	have := make(map[string]bool, len(st.Routes))
+	for _, r := range st.Routes {
+		have[r.Dest] = true
+	}
+	for _, r := range m.learned {
+		if !have[r.Dest] {
+			st.Routes = append(st.Routes, r)
+			have[r.Dest] = true
+		}
+	}
 }
 
 // Report says what was removed.
@@ -557,6 +597,7 @@ func (m *Manager) recover(ctx context.Context, st *config.State, self config.Own
 // could not be removed or were not reached before ctx ended. Nothing is
 // written. progress, if set, is told after every entry how many are done.
 func (m *Manager) removeEntries(ctx context.Context, st *config.State, progress func(done, total int)) (Report, *config.State, []error) {
+	m.stopForwarder()
 	m.mu.Lock()
 	m.jhint = append(m.jhint, st.Routes...)
 	m.jhintRes = append(m.jhintRes, st.Resolvers...)

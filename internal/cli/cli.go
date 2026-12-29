@@ -26,11 +26,11 @@ const usage = `vpnsplit - corp traffic through the corp VPN, chosen sites past e
                                  key m hides a classic console window into it; --no-tray or VPNSPLIT_NO_TRAY=1 switches it off
   vpnsplit list                  show network adapters and the VPN clients behind them
   vpnsplit init                  choose corp / home VPN (default: detect automatically)
-  vpnsplit add <cidr|ip|domain|AS>...        send these to the corp VPN
+  vpnsplit add <cidr|ip|domain|mask|AS>...   send these to the corp VPN
                                  (AS49675 = every network the AS announces, from RIPE)
-  vpnsplit add --direct <cidr|ip|domain>...  send these past every VPN (Wi-Fi/Ethernet)
-  vpnsplit add --home <cidr|ip|domain>...    send these into the home VPN (when the rest goes direct)
-  vpnsplit remove [--direct|--home] <cidr|ip|domain>...
+  vpnsplit add --direct <cidr|ip|domain|mask>...  send these past every VPN (Wi-Fi/Ethernet)
+  vpnsplit add --home <cidr|ip|domain|mask>...    send these into the home VPN (when the rest goes direct)
+  vpnsplit remove [--direct|--home] <cidr|ip|domain|mask>...
   vpnsplit rules                 show current rules
   vpnsplit import <file>         add the rules of a rules file (from export or someone else)
   vpnsplit export [file]         write the rules as a rules file (stdout by default)

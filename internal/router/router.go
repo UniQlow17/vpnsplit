@@ -232,11 +232,86 @@ func (m *Manager) applyEnv(cfg *config.Config, e Env, w io.Writer) error {
 	if !proxyAllowed {
 		p.proxy = nil
 	}
+	m.keepLearned(st, p)
 	m.notePlanned(p.routes)
 	for _, s := range p.warns {
 		fmt.Fprintf(w, "  ! %s\n", s)
 	}
+	if err := m.prepareForwarder(cfg, e, p); err != nil {
+		fmt.Fprintf(w, "  ! %s\n", err)
+	}
 	return m.reconcile(st, p, tbl, rs, Sig(cfg, e), false, w)
+}
+
+// keepLearned puts back the /32 routes the DNS stub pinned for a mask: the
+// next apply would otherwise remove them as unwanted.
+func (m *Manager) keepLearned(st *config.State, p *plan) {
+	have := make(map[string]bool, len(p.routes))
+	for _, r := range p.routes {
+		have[r.Dest] = true
+	}
+	for _, r := range st.Routes {
+		if have[r.Dest] || !strings.HasSuffix(r.Dest, "/32") {
+			continue
+		}
+		switch {
+		case r.Via == ViaDirect && p.direct != nil:
+		case r.Via == ViaCorp && p.dns != nil:
+		default:
+			continue
+		}
+		p.routes = append(p.routes, r)
+		have[r.Dest] = true
+	}
+}
+
+// prepareForwarder starts the live DNS stub before resolver files are written,
+// so a lookup of a direct mask can pin a /32 past every VPN before the answer
+// is returned. A one-shot apply cannot keep the stub: its files stay on the
+// real servers.
+func (m *Manager) prepareForwarder(cfg *config.Config, e Env, p *plan) error {
+	if !m.useForwarder() {
+		m.stopForwarder()
+		return nil
+	}
+	sc := splitConfig{}
+	if p.dns != nil {
+		sc.corpZones = zonesOf(p.dns.ids)
+		sc.corpDNS = append([]string(nil), p.dns.servers...)
+		sc.corpRoute = config.Route{Iface: e.Corp.Name, Gateway: cfg.CorpGateway, Via: ViaCorp}
+	}
+	if p.direct != nil {
+		sc.directZones = zonesOf(p.direct.ids)
+		sc.directDNS = m.directServers(e)
+		sc.directDNS, _ = newAvoid().filterServers(sc.directDNS)
+		sc.directRoute = config.Route{Iface: e.GW.Iface, Gateway: e.GW.Router, Via: ViaDirect}
+	}
+	for _, r := range p.routes {
+		if r.Via == ViaCorp {
+			if pf, err := netip.ParsePrefix(r.Dest); err == nil {
+				sc.corpNets = append(sc.corpNets, pf.Masked())
+			}
+		}
+	}
+	if len(sc.corpZones)+len(sc.directZones) == 0 {
+		m.stopForwarder()
+		return nil
+	}
+	return m.startForwarder(sc)
+}
+
+func zonesOf(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		z := id
+		if i := strings.LastIndex(id, "/"); i >= 0 {
+			z = id[i+1:]
+		}
+		if config.ValidZone(z) {
+			out = append(out, z)
+		}
+	}
+	return out
 }
 
 // applyCache remembers what a probe of the OS answered while one apply runs (is
