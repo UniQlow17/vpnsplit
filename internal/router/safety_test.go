@@ -228,6 +228,9 @@ func TestProviderLookupFailureKeepsRoutes(t *testing.T) {
 
 // Time ran out after the removals: what was removed is not reported as left.
 func TestReportAfterTimeoutDoesNotListWhatWasRemoved(t *testing.T) {
+	if !routesTagged {
+		t.Skip("this OS does not tag routes")
+	}
 	a := newApplyRigWith(t, clientSeed)
 	a.apply(t, testCfg())
 	if _, errs := a.m.ResetReport(); len(errs) != 0 {

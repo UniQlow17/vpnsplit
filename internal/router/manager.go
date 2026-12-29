@@ -98,6 +98,7 @@ type Manager struct {
 	learnMu sync.Mutex
 	jMu     sync.Mutex // journal Load/Save: Apply and the DNS stub
 	fwd     *splitForwarder
+	fwdCfg  splitConfig    // last stub config, used to put real DNS back when watch exits
 	learned []config.Route // /32 pinned by the live DNS stub, merged into every journal write
 }
 
@@ -168,6 +169,14 @@ func (m *Manager) requireOwner() error {
 		return errNotOwner
 	}
 	return nil
+}
+
+// loadJournal reads the journal under jMu so a live DNS stub cannot race
+// with Apply or Session.Journal.
+func (m *Manager) loadJournal() (*config.State, []string, config.JournalStatus) {
+	m.jMu.Lock()
+	defer m.jMu.Unlock()
+	return m.store.Load()
 }
 
 // save writes the journal with the owner's header.
@@ -589,6 +598,7 @@ func (m *Manager) recover(ctx context.Context, st *config.State, self config.Own
 		}
 		return rep, errs
 	}
+	m.restoreDeadStub(st)
 	return rep, nil
 }
 
@@ -1000,6 +1010,7 @@ func (s *Session) CleanupUntil(deadline time.Time, progress func(done, total int
 		}
 		defer s.m.unlockSem()
 		if s.m.Mode() != config.ModeSession {
+			s.m.releaseForwarder()
 			return
 		}
 		s.rep, s.err = s.m.cleanupLocked(ctx, progress)
@@ -1055,7 +1066,7 @@ func (s *Session) Journal() (*config.State, config.JournalStatus, error) {
 		return nil, config.JournalOK, fmt.Errorf("%w: %v", ErrJournalBusy, err)
 	}
 	defer s.m.unlockSem()
-	st, _, status := s.m.store.Load()
+	st, _, status := s.m.loadJournal()
 	return st, status, nil
 }
 

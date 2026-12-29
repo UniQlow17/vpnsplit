@@ -360,6 +360,9 @@ func (a *applyRig) lostRoute(dest string) {
 // Something of ours that the journal has lost is removed by the comparison: on
 // Linux it carries the mark, on Windows it is also a route of the plan.
 func TestBaselineRemovesOursTheJournalLost(t *testing.T) {
+	if !routesTagged {
+		t.Skip("this OS does not tag routes")
+	}
 	a := newApplyRigWith(t, clientSeed)
 	a.apply(t, testCfg())
 	a.lostRoute("198.51.100.0/24")
@@ -397,6 +400,9 @@ func TestBaselineOldVersionShapeStaysWithoutItsJournal(t *testing.T) {
 // Running out of time does not lose the comparison: the snapshot stays, and the
 // next start (Acquire) makes it, removing what is ours on the way.
 func TestBaselineOutOfTimeIsFinishedByTheNextStart(t *testing.T) {
+	if !routesTagged {
+		t.Skip("this OS does not tag routes")
+	}
 	a := newApplyRigWith(t, clientSeed)
 	a.apply(t, testCfg())
 	a.mb.routesBlock = make(chan struct{})
@@ -530,6 +536,9 @@ func TestApplyRecordsThePlanInTheSnapshot(t *testing.T) {
 
 // `reset` removes what the journal lists and then compares: Settle.
 func TestSettleAfterReset(t *testing.T) {
+	if !routesTagged {
+		t.Skip("this OS does not tag routes")
+	}
 	a := newApplyRigWith(t, clientSeed)
 	a.apply(t, testCfg())
 	rep, errs := a.m.ResetReport()
@@ -548,6 +557,9 @@ func TestSettleAfterReset(t *testing.T) {
 
 // vpnsplit diff: a read-only comparison.
 func TestDiffChangesNothing(t *testing.T) {
+	if !routesTagged {
+		t.Skip("this OS does not tag routes")
+	}
 	a := newApplyRigWith(t, clientSeed)
 	a.apply(t, testCfg())
 	before := a.mb.count()

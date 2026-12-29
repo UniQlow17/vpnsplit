@@ -186,7 +186,7 @@ func (m *Manager) applyEnv(cfg *config.Config, e Env, w io.Writer) error {
 	} else if len(cfg.DirectNetworks)+len(cfg.DirectDomains) > 0 {
 		fmt.Fprintln(w, "direct:   no Wi-Fi/Ethernet gateway found, direct rules are skipped")
 	}
-	st, _, status := m.store.Load()
+	st, _, status := m.loadJournal()
 	if err := statusErr(status); err != nil {
 		return err
 	}
@@ -223,7 +223,7 @@ func (m *Manager) applyEnv(cfg *config.Config, e Env, w io.Writer) error {
 		if err := m.reconcile(st, bp, tbl, rs, pendingSig, true, io.Discard); err != nil {
 			return err
 		}
-		if st, _, status = m.store.Load(); statusErr(status) != nil {
+		if st, _, status = m.loadJournal(); statusErr(status) != nil {
 			return statusErr(status)
 		}
 		tbl, rs = m.readTables()
@@ -250,7 +250,11 @@ func (m *Manager) keepLearned(st *config.State, p *plan) {
 	for _, r := range p.routes {
 		have[r.Dest] = true
 	}
-	for _, r := range st.Routes {
+	routes := append([]config.Route(nil), st.Routes...)
+	m.learnMu.Lock()
+	routes = append(routes, m.learned...)
+	m.learnMu.Unlock()
+	for _, r := range routes {
 		if have[r.Dest] || !strings.HasSuffix(r.Dest, "/32") {
 			continue
 		}
@@ -297,21 +301,31 @@ func (m *Manager) prepareForwarder(cfg *config.Config, e Env, p *plan) error {
 		m.stopForwarder()
 		return nil
 	}
+	m.fwdMu.Lock()
+	m.fwdCfg = sc
+	m.fwdMu.Unlock()
 	return m.startForwarder(sc)
 }
 
 func zonesOf(ids []string) []string {
 	var out []string
 	for _, id := range ids {
-		z := id
-		if i := strings.LastIndex(id, "/"); i >= 0 {
-			z = id[i+1:]
-		}
-		if config.ValidZone(z) {
+		if z := zoneOfResolver(id); config.ValidZone(z) {
 			out = append(out, z)
 		}
 	}
 	return out
+}
+
+func zoneOfResolver(id string) string {
+	if r, ok := config.ParseLinuxResolver(id); ok {
+		return r.Zone
+	}
+	z := id
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		z = id[i+1:]
+	}
+	return z
 }
 
 // applyCache remembers what a probe of the OS answered while one apply runs (is

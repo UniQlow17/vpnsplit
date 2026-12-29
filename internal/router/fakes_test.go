@@ -42,8 +42,8 @@ func (f *fakeBackend) calls() []string {
 }
 
 func (f *fakeBackend) AddRoute(r config.Route) error { f.record("addroute " + r.Dest); return nil }
-func (f *fakeBackend) AddResolver(id string, _ []string) error {
-	f.record("adddns " + id)
+func (f *fakeBackend) AddResolver(id string, s []string) error {
+	f.record("adddns " + id + " " + strings.Join(s, ","))
 	return nil
 }
 func (f *fakeBackend) DelResolver(id string) error { f.record("dns " + id); return nil }

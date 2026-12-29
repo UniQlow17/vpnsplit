@@ -15,6 +15,9 @@ import (
 // entries and the final journal would leave.
 func TestForeignDNSEntryIsNotInTheJournalMidway(t *testing.T) {
 	needDNS(t)
+	if !restDNS {
+		t.Skip("this OS cannot send the rest of the DNS to a link")
+	}
 	a, cfg := splitDNSRig(t)
 	fb := &foreignBackend{memBackend: a.mb, foreignIDs: map[string]bool{}}
 	a.m.b = fb

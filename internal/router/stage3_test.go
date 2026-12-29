@@ -163,6 +163,9 @@ func TestCorpDNSGetsAHostRoute(t *testing.T) {
 
 // With a global IPv6 address on the home VPN the halves of IPv6 go into it too.
 func TestIPv6HalvesIntoTheHomeVPN(t *testing.T) {
+	if !v6Halves {
+		t.Skip("this OS does not route IPv6 halves into the home VPN")
+	}
 	a := newApplyRig(t)
 	a.env.Home.Up, a.env.Home.Addrs6 = true, []string{"2001:db8:77::2"}
 	a.env.GWv6 = true

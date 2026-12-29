@@ -2,7 +2,9 @@ package router
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/UniQlow17/vpnsplit/internal/config"
 )
@@ -89,5 +91,89 @@ func TestDNSAAnswersReadsCompressedResponse(t *testing.T) {
 	got := dnsAAnswers(msg)
 	if len(got) != 1 || got[0] != netip.MustParseAddr("77.88.44.242") {
 		t.Fatalf("answers %v", got)
+	}
+}
+
+func TestDNSNoDataKeepsNXDOMAIN(t *testing.T) {
+	req := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x02, 'y', 'a', 0x02, 'r', 'u', 0x00, 0x00, 0x1c, 0x00, 0x01,
+	}
+	nx := []byte{0x12, 0x34, 0x81, 0x83, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	if got := dnsNoData(req, nx); got[3]&0x0f != 3 {
+		t.Fatalf("NXDOMAIN rewritten: %v", got)
+	}
+	ok := []byte{0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00}
+	got := dnsNoData(req, ok)
+	if len(got) != len(req) || got[6] != 0 || got[7] != 0 {
+		t.Fatalf("AAAA answer kept: %v", got)
+	}
+}
+
+func TestDNSNameRejectsPointerLoop(t *testing.T) {
+	msg := []byte{
+		0x00, 0x01, 0x81, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0xc0, 0x0c,
+	}
+	if _, _, err := dnsQuestion(msg); err == nil {
+		t.Fatal("a pointer to itself must be rejected")
+	}
+}
+
+func TestDNSCacheExpiryFreesSlot(t *testing.T) {
+	f := &splitForwarder{}
+	f.cache.Store(cacheKey("ya.ru", 1), dnsCacheEntry{
+		resp:  []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+		until: time.Now().Add(-time.Second),
+	})
+	f.ncache.Store(dnsCacheMax)
+	if got := f.cached("ya.ru", 1, []byte{1, 2}); got != nil {
+		t.Fatal("expired entry must miss")
+	}
+	if f.ncache.Load() != dnsCacheMax-1 {
+		t.Fatalf("ncache %d, want %d", f.ncache.Load(), dnsCacheMax-1)
+	}
+	f.storeCache("example.com", 1, []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})
+	if f.ncache.Load() != dnsCacheMax {
+		t.Fatalf("ncache after store %d, want %d", f.ncache.Load(), dnsCacheMax)
+	}
+}
+
+func TestReleaseForwarderRestoresDarwinDNS(t *testing.T) {
+	corp := testResolver("alfabank.ru")
+	direct := testResolver("ru")
+	r := newRig(&config.State{
+		Resolvers: []string{corp, direct},
+		DNSSig:    "corp+fwd;direct+fwd",
+	})
+	r.m.goos = "darwin"
+	r.m.fwdCfg = splitConfig{
+		corpZones:   []string{"alfabank.ru"},
+		directZones: []string{"ru"},
+		corpDNS:     []string{"10.226.0.5"},
+		directDNS:   []string{"192.168.1.1"},
+	}
+	r.m.releaseForwarder()
+	got := strings.Join(r.b.calls(), "\n")
+	if !strings.Contains(got, "adddns "+corp+" 10.226.0.5") {
+		t.Fatalf("corp resolver not restored:\n%s", got)
+	}
+	if !strings.Contains(got, "adddns "+direct+" 192.168.1.1") {
+		t.Fatalf("direct resolver not restored:\n%s", got)
+	}
+	st, _, _ := r.store.Load()
+	if strings.Contains(st.DNSSig, "+fwd") {
+		t.Fatalf("DNSSig still points at the stub: %q", st.DNSSig)
+	}
+}
+
+func TestKeepLearnedUsesLivePins(t *testing.T) {
+	m := &Manager{}
+	m.learned = []config.Route{{Dest: "77.88.44.242/32", Iface: "en0", Gateway: "192.168.1.1", Via: ViaDirect}}
+	st := &config.State{}
+	p := &plan{direct: &dnsPlan{ids: []string{"/etc/resolver/ru"}}}
+	m.keepLearned(st, p)
+	if len(p.routes) != 1 || p.routes[0].Dest != "77.88.44.242/32" {
+		t.Fatalf("live pin lost: %+v", p.routes)
 	}
 }

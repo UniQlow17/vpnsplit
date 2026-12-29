@@ -40,30 +40,6 @@ default            192.168.1.1        UGScIg              en0
 	}
 }
 
-func TestLiveDarwinListRoutes(t *testing.T) {
-	rs, err := listRoutes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rs) == 0 {
-		t.Fatal("empty table")
-	}
-	tbl := newTable(rs)
-	half := config.Route{Dest: "0.0.0.0/1", Iface: "utun6", Metric: ownMetric}
-	if !tbl.has(half) {
-		t.Skip("home /1 is not in the table")
-	}
-	for _, r := range []config.Route{
-		half,
-		{Dest: "128.0.0.0/1", Iface: "utun6", Metric: ownMetric},
-		{Dest: "10.226.0.5/32", Iface: "utun5", Metric: ownMetric},
-	} {
-		if !tbl.has(r) {
-			t.Errorf("live table missing %s %s", r.Dest, r.Iface)
-		}
-	}
-}
-
 func TestParseDarwinDest(t *testing.T) {
 	cases := map[string]string{
 		"default":       "0.0.0.0/0",

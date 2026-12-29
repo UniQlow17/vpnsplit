@@ -29,7 +29,7 @@ const usage = `vpnsplit - corp traffic through the corp VPN, chosen sites past e
   vpnsplit add <cidr|ip|domain|mask|AS>...   send these to the corp VPN
                                  (AS49675 = every network the AS announces, from RIPE)
   vpnsplit add --direct <cidr|ip|domain|mask>...  send these past every VPN (Wi-Fi/Ethernet)
-  vpnsplit add --home <cidr|ip|domain|mask>...    send these into the home VPN (when the rest goes direct)
+  vpnsplit add --home <cidr|ip|domain>...         send these into the home VPN (when the rest goes direct; masks are ignored)
   vpnsplit remove [--direct|--home] <cidr|ip|domain|mask>...
   vpnsplit rules                 show current rules
   vpnsplit import <file>         add the rules of a rules file (from export or someone else)

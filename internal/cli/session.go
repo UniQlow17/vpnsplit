@@ -254,6 +254,7 @@ func cmdSync(mode string) (err error) {
 		return nil
 	}
 	var lastDrift time.Time
+	started := false
 	for {
 		if ctx.Err() != nil {
 			return stopping()
@@ -265,6 +266,10 @@ func cmdSync(mode string) (err error) {
 		e := router.Detect(cfg)
 		st := config.LoadState()
 		apply, reset := router.Sync(cfg, e, st)
+		if !started && !reset && e.Any() {
+			apply = true // the live stub has to come back after a watch restart
+		}
+		started = true
 		drift := false
 		// a VPN that reconnected took its routes along: they are missing from the
 		// table although nothing in the configuration changed. Reading the table

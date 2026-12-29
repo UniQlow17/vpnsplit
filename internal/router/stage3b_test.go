@@ -301,6 +301,9 @@ func TestDirectZonesGoToTheProviderDNS(t *testing.T) {
 // names with it, where a watching process is there, and where the home VPN's DNS is known.
 func TestRestDNSConditions(t *testing.T) {
 	needDNS(t)
+	if !restDNS {
+		t.Skip("this OS cannot send the rest of the DNS to a link")
+	}
 	a, cfg := splitDNSRig(t)
 	build := func() *plan {
 		tbl, rs := a.m.readTables()
@@ -371,6 +374,9 @@ func (b *foreignBackend) FlushDNS() {
 // next cycles redo the DNS entries and flush the cache: the plan counts as done.
 func TestForeignRootDNSEntryDoesNotFlap(t *testing.T) {
 	needDNS(t)
+	if !restDNS {
+		t.Skip("this OS cannot send the rest of the DNS to a link")
+	}
 	a, cfg := splitDNSRig(t)
 	fb := &foreignBackend{memBackend: a.mb, foreignIDs: map[string]bool{}}
 	a.m.b = fb

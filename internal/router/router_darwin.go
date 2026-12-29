@@ -339,8 +339,17 @@ func addResolver(path string, servers []string) error {
 	var b strings.Builder
 	b.WriteString(resolverMarker + "\n")
 	if forwarderLive.Load() {
-		b.WriteString("nameserver " + forwarderIP + "\n")
-		b.WriteString("port " + forwarderPort + "\n")
+		// Per-server port: a global "port" would send the fallback servers to
+		// the stub as well. After kill -9 the next nameserver still answers.
+		b.WriteString("nameserver " + forwarderIP + "." + stubPort() + "\n")
+		n := 1
+		for _, s := range servers {
+			if n >= 3 {
+				break
+			}
+			b.WriteString("nameserver " + s + "\n")
+			n++
+		}
 	} else {
 		for _, s := range servers {
 			b.WriteString("nameserver " + s + "\n")

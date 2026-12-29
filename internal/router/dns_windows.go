@@ -82,6 +82,9 @@ func addResolver(zone string, servers []string) error {
 	if err := config.ValidateServers(servers); err != nil {
 		return err
 	}
+	if forwarderLive.Load() && zone != "." {
+		servers = []string{forwarderIP}
+	}
 	env := map[string]string{"ZONE": zone, "SERVERS": strings.Join(servers, ",")}
 	// a rule of somebody else stays; a rule with our comment is a leftover of
 	// ours (the journal was lost) and is replaced, not left behind for ever

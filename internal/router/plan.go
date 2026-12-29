@@ -668,6 +668,11 @@ func (m *Manager) buildPlan(cfg *config.Config, e Env, st *config.State, tbl *ta
 				home(ip)
 			}
 		}
+		for _, d := range cfg.HomeDomains {
+			if !config.HostLookup(d) {
+				p.warns = append(p.warns, "home mask "+d+" is ignored: a home rule needs a host name, masks work for corp and direct")
+			}
+		}
 		for _, r := range homeRoutes {
 			homePrefixes = append(homePrefixes, pfx1(r.Dest)...)
 		}

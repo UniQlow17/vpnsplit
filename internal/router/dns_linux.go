@@ -232,6 +232,9 @@ func addResolver(id string, servers []string) error {
 	if err := config.ValidateServers(servers); err != nil {
 		return err
 	}
+	if forwarderLive.Load() && r.Kind == "dns" {
+		servers = []string{forwarderIP}
+	}
 	if ours, why, err := resolverLink(r); err != nil {
 		return err
 	} else if !ours {
@@ -290,6 +293,8 @@ func delResolver(id string) error {
 		switch {
 		case len(cur) == 0:
 			return nil // already gone
+		case sameSet(cur, []string{forwarderIP}):
+			// live stub overlay: the journal still lists the real servers
 		case !sameSet(cur, r.Servers):
 			return fmt.Errorf("%w: the DNS servers of %s are not the ones that were set (%s)", errNotOurs, r.Link, strings.Join(cur, ","))
 		}
