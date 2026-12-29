@@ -1,5 +1,6 @@
-// Package tray is the icon in the notification area: a state-coloured icon, a
-// tooltip and a menu ("Разделение ВКЛ/ВЫКЛ", "Показать окно", "Выход").
+// Package tray is the icon in the notification area: the program logo with a
+// state-coloured badge, a tooltip and a menu ("Разделение ВКЛ/ВЫКЛ",
+// "Показать окно", "Выход").
 //
 // This file is platform-independent: the states, the texts, the items of the
 // menu, the rules that switch the tray off and the mapping of the menu events

@@ -93,6 +93,15 @@ func TestRecoverRefusedWhileAnotherCopyRuns(t *testing.T) {
 	}
 }
 
+func TestInstallDesktopArguments(t *testing.T) {
+	if err := cmdInstallDesktop([]string{"--delete"}, "dev", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "install-desktop") {
+		t.Errorf("a typo must not be ignored: %v", err)
+	}
+	if err := cmdInstallDesktop([]string{"--remove", "--remove"}, "dev", &bytes.Buffer{}); err == nil {
+		t.Error("a repeated flag must be refused")
+	}
+}
+
 func TestInstallRecoverArguments(t *testing.T) {
 	if err := cmdInstallRecover([]string{"--delete"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--delete") {
 		t.Errorf("a typo must not be ignored: %v", err)

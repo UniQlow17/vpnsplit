@@ -2,24 +2,83 @@ version: 2
 project_name: vpnsplit
 
 builds:
-  - id: vpnsplit
+  - id: linux
     main: ./cmd/vpnsplit
     binary: vpnsplit
     env:
       - CGO_ENABLED=0
-    goos: [linux, windows, darwin]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+  - id: darwin
+    main: ./cmd/vpnsplit
+    binary: vpnsplit
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    hooks:
+      post:
+        - cmd: sh scripts/pack-macos-app.sh "{{ .Target }}" "{{ .Path }}" "{{ .Version }}"
+          output: true
+  - id: windows
+    main: ./cmd/vpnsplit
+    binary: vpnsplit
+    env:
+      - CGO_ENABLED=0
+    goos: [windows]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags:
       - -s -w -X main.version={{ .Version }}
 
 archives:
-  - name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+  - id: linux
+    ids: [linux]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats: [tar.gz]
-    format_overrides:
-      - goos: windows
-        formats: [zip]
-    files: [LICENSE, README.md]
+    files:
+      - LICENSE
+      - README.md
+      - assets/logo.png
+      - packaging/linux/vpnsplit.desktop
+  - id: darwin
+    ids: [darwin]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+      - assets/logo.png
+      - assets/logo.icns
+      - src: packaging/out/darwin_{{ .Arch }}/vpnsplit.app/Contents/Info.plist
+        dst: vpnsplit.app/Contents/Info.plist
+      - src: packaging/out/darwin_{{ .Arch }}/vpnsplit.app/Contents/MacOS/vpnsplit
+        dst: vpnsplit.app/Contents/MacOS/vpnsplit
+        info:
+          mode: 0755
+      - src: packaging/out/darwin_{{ .Arch }}/vpnsplit.app/Contents/MacOS/vpnsplit-bin
+        dst: vpnsplit.app/Contents/MacOS/vpnsplit-bin
+        info:
+          mode: 0755
+      - src: packaging/out/darwin_{{ .Arch }}/vpnsplit.app/Contents/Resources/logo.icns
+        dst: vpnsplit.app/Contents/Resources/logo.icns
+      - src: packaging/out/darwin_{{ .Arch }}/vpnsplit.app/Contents/Resources/vpnsplit.managed
+        dst: vpnsplit.app/Contents/Resources/vpnsplit.managed
+  - id: windows
+    ids: [windows]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [zip]
+    files:
+      - LICENSE
+      - README.md
+      - assets/logo.png
+      - assets/logo.ico
 
 checksum:
   name_template: checksums.txt

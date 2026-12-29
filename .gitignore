@@ -1,7 +1,9 @@
 # build output
 /vpnsplit
 /vpnsplit.exe
+/vpnsplit.app/
 /dist/
+/packaging/out/
 
 .*
 

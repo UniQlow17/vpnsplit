@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=vpnsplit
+Comment=Corp traffic through the corp VPN, chosen sites past every VPN, the rest through the home VPN
+Exec=sudo vpnsplit
+Icon=vpnsplit
+Terminal=true
+Categories=Network;
+StartupNotify=false
+X-VPNSplit-Managed=true

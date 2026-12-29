@@ -130,6 +130,7 @@ func TestConsoleEligible(t *testing.T) {
 
 func TestIconPixels(t *testing.T) {
 	const n = 16
+	var centre []byte
 	for _, i := range []Icon{IconOff, IconOn, IconDanger} {
 		px := i.Pixels(n)
 		if len(px) != n*n*4 {
@@ -142,10 +143,23 @@ func TestIconPixels(t *testing.T) {
 		if px[c+3] != 255 {
 			t.Errorf("icon %v: the centre must be opaque", i)
 		}
-	}
-	a, b := IconOn.Pixels(n), IconDanger.Pixels(n)
-	c := ((n/2)*n + n/2) * 4
-	if a[c] == b[c] && a[c+1] == b[c+1] && a[c+2] == b[c+2] {
-		t.Error("the states must differ in colour")
+		// the centre is the logo (the arrow), the same picture in every state
+		if px[c+1] <= px[c+2] {
+			t.Errorf("icon %v: the centre must be the green arrow", i)
+		}
+		if centre == nil {
+			centre = append([]byte(nil), px[c:c+3]...)
+		} else if px[c] != centre[0] || px[c+1] != centre[1] || px[c+2] != centre[2] {
+			t.Errorf("icon %v: the logo in the centre changed with the state", i)
+		}
+		bx, by := badgeCentre(n)
+		b := (by*n + bx) * 4
+		if px[b+3] != 255 {
+			t.Errorf("icon %v: the state badge must be opaque", i)
+		}
+		want := i.Colour()
+		if px[b+2] != want.R || px[b+1] != want.G || px[b+0] != want.B {
+			t.Errorf("icon %v: badge BGR %d %d %d, want %d %d %d", i, px[b], px[b+1], px[b+2], want.B, want.G, want.R)
+		}
 	}
 }

@@ -22,7 +22,7 @@ const usage = `vpnsplit - corp traffic through the corp VPN, chosen sites past e
                                  The window is enlarged to fit the menu where the terminal allows it
                                  (classic Windows console, xterm, iTerm2, Terminal.app) and put back
                                  at the end; --no-resize or VPNSPLIT_NO_RESIZE=1 leaves it alone.
-                                 Windows: an icon in the notification area (switch, show window, exit),
+                                 Windows: the program logo in the notification area, with a grey, green or red badge (switch, show window, exit),
                                  key m hides a classic console window into it; --no-tray or VPNSPLIT_NO_TRAY=1 switches it off
   vpnsplit list                  show network adapters and the VPN clients behind them
   vpnsplit init                  choose corp / home VPN (default: detect automatically)
@@ -54,6 +54,10 @@ const usage = `vpnsplit - corp traffic through the corp VPN, chosen sites past e
                                  LaunchDaemon. Done only by this command, never on its own. The program
                                  and all of its directories must be closed to ordinary users (Program
                                  Files, /usr/local/bin owned by root), else nothing is installed
+  vpnsplit install-desktop [--remove]
+                                 install (or remove) the desktop icon of the current user: vpnsplit.app
+                                 in ~/Applications on macOS, a .desktop file and an icon on Linux.
+                                 Windows already carries the icon in vpnsplit.exe. No admin rights
   vpnsplit status                show what is connected and what vpnsplit added
   vpnsplit diff                  show how routes, rules and DNS entries differ from the state
                                  before vpnsplit started, and whose each difference is
@@ -90,6 +94,13 @@ func run(args []string, version string) error {
 		if err != nil {
 			return err
 		}
+		relaunched, err := relaunchMenuElevated(rest)
+		if err != nil {
+			return err
+		}
+		if relaunched {
+			return nil
+		}
 		return tui.Run(opts)
 	case "list":
 		return cmdList(os.Stdout)
@@ -115,6 +126,8 @@ func run(args []string, version string) error {
 		return needAdmin(func() error { return cmdRecover(os.Stdout) })
 	case "install-recover":
 		return needAdmin(func() error { return cmdInstallRecover(rest, os.Stdout) })
+	case "install-desktop":
+		return cmdInstallDesktop(rest, version, os.Stdout)
 	case "status":
 		return cmdStatus()
 	case "diff":
