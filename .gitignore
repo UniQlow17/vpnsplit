@@ -1,7 +1,11 @@
 # build output
 /vpnsplit
 /vpnsplit.exe
+/vpnsplit.app/
 /dist/
+/packaging/out/
+
+.*
 
 # go
 *.test
@@ -13,3 +17,6 @@ coverage.*
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Docker stand build output
+/test/stand/.build/
